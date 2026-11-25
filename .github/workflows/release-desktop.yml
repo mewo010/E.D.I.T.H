@@ -1,29 +1,42 @@
 name: Release desktop app
 
-# Builds the Windows installer and publishes it to GitHub Releases.
+# Every push to main builds the Windows installers and publishes a release.
 #
-#   git tag v1.1.0 && git push origin v1.1.0      → release v1.1.0
+#   - Version: the next patch after the highest existing v* tag (1.0.1, 1.0.2, ...).
+#     With no tags yet, the current package.json version is used.
+#   - Description: generated from the commits since the previous tag.
+#   - The chosen version is committed back to main as
+#     "chore: release vX.Y.Z [skip ci]" so the repository always matches the
+#     latest installer.
 #
-# Or run this workflow manually and give it a version. The version is written
-# into package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml before
-# the build, so the installer, the release tag and the app metadata always agree.
+# Overrides:
+#   git tag v1.2.0 && git push origin v1.2.0   → release exactly v1.2.0
+#   Actions → Release desktop app → Run workflow → version and/or bump
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build (semver, e.g. 1.1.0)'
-        required: true
+        description: 'Explicit version (1.2.0 or v1.2). Leave empty to auto-increment.'
+        required: false
         type: string
+      bump:
+        description: 'Bump used when no version is given'
+        required: false
+        default: patch
+        type: choice
+        options: [patch, minor, major]
 
 permissions:
   contents: write
 
+# One release at a time, whatever ref triggered it, so two pushes can never
+# try to claim the same version number.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-desktop
   cancel-in-progress: false
 
 jobs:
@@ -35,22 +48,134 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
-      - name: Resolve version
+      - name: Resolve version and release notes
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          version="${INPUT_VERSION:-$REF_NAME}"
-          version="${version#v}"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid version '$version'. Use semver such as 1.0.0 or 1.1.0-beta.1"
+          set -euo pipefail
+
+          normalize() {
+            local v="$1"
+            v="${v#v}"; v="${v#V}"
+            v="${v#refs/tags/v}"; v="${v#refs/tags/}"
+            # 1 -> 1.0.0, 1.0 -> 1.0.0, 1.0.0 stays
+            if [[ "$v" =~ ^[0-9]+$ ]]; then v="$v.0.0"
+            elif [[ "$v" =~ ^[0-9]+\.[0-9]+$ ]]; then v="$v.0"
+            fi
+            printf '%s' "$v"
+          }
+
+          bump_version() {
+            local base="${1%%-*}" major minor patch
+            IFS='.' read -r major minor patch <<< "$base"
+            case "$2" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              *)     patch=$((patch + 1)) ;;
+            esac
+            printf '%s.%s.%s' "$major" "$minor" "$patch"
+          }
+
+          semver_tags() {
+            git tag -l 'v*' \
+              | sed -e 's/^[vV]//' \
+              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+              | sort -V || true
+          }
+
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            version="$(normalize "$INPUT_VERSION")"
+            source="manual input '${INPUT_VERSION}'"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            version="$(normalize "$REF_NAME")"
+            source="tag ${REF_NAME}"
+          else
+            latest="$(semver_tags | tail -n1)"
+            if [ -z "$latest" ]; then
+              # Nothing released yet: start from the version in package.json.
+              version="$(node -p "require('./package.json').version")"
+              source="package.json (first release)"
+            else
+              version="$(bump_version "$latest" "${INPUT_BUMP:-patch}")"
+              source="auto ${INPUT_BUMP:-patch} bump from v${latest}"
+            fi
+          fi
+
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '$version'. Use semver such as 1.0.0, 1.0 or 1.1.0-beta.1"
             exit 1
           fi
+
+          # Previous tag, used for the changelog range.
+          previous=""
+          while read -r tag; do
+            [ -z "$tag" ] && continue
+            [ "$tag" = "$version" ] && continue
+            if [ "$(printf '%s\n%s\n' "$tag" "$version" | sort -V | head -n1)" = "$tag" ]; then
+              previous="$tag"
+            fi
+          done <<< "$(semver_tags)"
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## E.D.I.T.H. v$version"
+            echo
+            echo "Windows build of the E.D.I.T.H. desktop shell, released $(date -u '+%Y-%m-%d %H:%M UTC')."
+            echo
+            echo "### What changed"
+            echo
+            if [ -n "$previous" ]; then
+              git log --no-merges --pretty='- %s (%h)' "v${previous}..HEAD" \
+                | grep -v -e '\[skip ci\]' -e '^- chore: release v' || true
+            else
+              git log --no-merges -n 30 --pretty='- %s (%h)' HEAD
+            fi
+            echo
+            echo "### Install"
+            echo
+            echo "1. Download the \`.exe\` (NSIS) or \`.msi\` installer below."
+            echo "2. The desktop window loads the local E.D.I.T.H. server on \`http://127.0.0.1:3000\`. In a checkout of this repository run \`npm ci && npm run build && npm start\`, then launch the app."
+            echo "3. Add a Google AI Studio API key in Settings → AI. Web research needs a Tavily or Brave Search key in Settings → Integrations."
+            echo
+            echo "SHA-256 checksums for every asset are in \`SHA256SUMS.txt\`."
+            if [ -n "$previous" ]; then
+              echo
+              echo "**Full changelog:** https://github.com/${REPOSITORY}/compare/v${previous}...v${version}"
+            fi
+          } > "$notes"
+
           echo "APP_VERSION=$version" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
-          echo "Releasing $version from $REF_NAME"
+          echo "VERSION_SOURCE=$source" >> "$GITHUB_ENV"
+          {
+            echo "RELEASE_BODY<<RELEASE_NOTES_EOF"
+            cat "$notes"
+            echo "RELEASE_NOTES_EOF"
+          } >> "$GITHUB_ENV"
+
+          echo "Releasing v$version ($source) from ${REF_TYPE} '${REF_NAME}'"
+          echo "Previous tag: ${previous:-none}"
+
+      - name: Check the release does not exist yet
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::Release $RELEASE_TAG already exists. Push a tag with a new version, or re-run with a higher 'bump'."
+            exit 1
+          fi
+          echo "$RELEASE_TAG is free."
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -77,6 +202,24 @@ jobs:
       - name: Verify version sync
         run: node scripts/set-version.mjs check
 
+      - name: Commit the new version
+        if: github.ref_type == 'branch'
+        shell: bash
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
+          if git diff --cached --quiet; then
+            echo "Version files already at $APP_VERSION; nothing to commit."
+          else
+            git commit -m "chore: release v$APP_VERSION [skip ci]"
+            git push origin "HEAD:${BRANCH}"
+            echo "Pushed version bump for v$APP_VERSION to ${BRANCH}."
+          fi
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -91,27 +234,8 @@ jobs:
         with:
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: 'E.D.I.T.H. v${{ env.APP_VERSION }}'
-          releaseBody: |
-            ## E.D.I.T.H. v${{ env.APP_VERSION }}
-
-            Windows installer for the E.D.I.T.H. desktop shell.
-
-            **The desktop window loads the local E.D.I.T.H. server on
-            `http://127.0.0.1:3000`.** Install the app, then run the server from a
-            checkout of this repository before launching it:
-
-            ```bash
-            npm ci
-            npm run build
-            npm start
-            ```
-
-            A Google AI Studio API key is required for AI features — add it in
-            Settings → AI inside the app. Web research additionally needs a
-            Tavily or Brave Search key in Settings → Integrations.
-
-            SHA-256 checksums for every asset are in `SHA256SUMS.txt`.
-          generateReleaseNotes: true
+          releaseBody: ${{ env.RELEASE_BODY }}
+          generateReleaseNotes: false
           releaseDraft: false
           prerelease: ${{ contains(env.APP_VERSION, '-') }}
           tauriScript: npm run tauri

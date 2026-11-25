@@ -124,16 +124,24 @@ Architecture: the desktop window loads the local E.D.I.T.H. server (`http://127.
 
 ### Releasing installers to GitHub Releases
 
-The version lives in three files that must agree: `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. `scripts/set-version.mjs` keeps them in sync.
+**Push to `main` and a release builds itself.** [`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml) runs on `windows-latest` and:
+
+1. **Picks the version automatically** — the next patch after the highest existing `v*` tag (`v1.0.0` → `1.0.1`), or `package.json`'s version if nothing has been released yet.
+2. **Writes the description automatically** — the release body is generated from the commits since the previous tag, plus the install instructions and a full-changelog link.
+3. Writes that version into all three files (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) and commits it back to `main` as `chore: release vX.Y.Z [skip ci]`, so the repository always matches the newest installer.
+4. Runs `npm run typecheck` and `npm test`, builds the NSIS `.exe` and `.msi` on `x86_64-pc-windows-msvc`, publishes the GitHub Release with `SHA256SUMS.txt`, and keeps the installers as workflow artifacts.
+
+Runs are serialized, so two quick pushes cannot claim the same version. If a release for the computed version already exists, the run stops in seconds with a message telling you to use a different bump instead of failing after a 40-minute build.
+
+Overrides when you want them:
 
 ```bash
-npm run version:check          # fail on drift (CI runs this)
+npm run version:check          # fail on drift (CI runs this too)
 npm run version:set 1.1.0      # write the same version to all three files
-
-git tag v1.1.0 && git push origin v1.1.0
+git tag v1.1.0 && git push origin v1.1.0   # release exactly v1.1.0
 ```
 
-Pushing a `v*.*.*` tag runs [`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml) on `windows-latest`: it installs Node 22 and stable Rust, applies the tag version to all three files, runs `npm run typecheck` and `npm test`, builds the NSIS `.exe` and `.msi` installers on the `x86_64-pc-windows-msvc` target, publishes a GitHub Release with generated release notes plus `SHA256SUMS.txt`, and keeps the installers as workflow artifacts. Tags containing a hyphen (`v1.1.0-beta.1`) are marked as pre-releases. You can also run the workflow manually with a version input; it then creates the tag at the selected commit.
+A tag push uses the tag's version (`v1.2` and `v1.2.0` both mean `1.2.0`), and **Actions → Release desktop app → Run workflow** takes an optional explicit version plus a `patch` / `minor` / `major` bump choice. Tags containing a hyphen (`v1.1.0-beta.1`) are marked as pre-releases.
 
 The installer needs a signing certificate to avoid Windows SmartScreen warnings. Add one (and set the Tauri `certificateThumbprint` / `signCommand`) before distributing publicly.
 

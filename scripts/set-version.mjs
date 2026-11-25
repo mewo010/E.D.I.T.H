@@ -10,6 +10,7 @@
  *   node scripts/set-version.mjs get            print the current version
  *   node scripts/set-version.mjs set 1.2.0      write the version everywhere
  *
+ * Loose versions are normalized: `set 1` and `set v1.2` write 1.0.0 and 1.2.0.
  * `check` exits non-zero on drift so a release can never ship mixed versions.
  */
 import fs from 'node:fs';
@@ -20,6 +21,16 @@ const PACKAGE = path.join(ROOT, 'package.json');
 const TAURI_CONF = path.join(ROOT, 'src-tauri', 'tauri.conf.json');
 const CARGO = path.join(ROOT, 'src-tauri', 'Cargo.toml');
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+// Accept `v1.2`, `1.2`, `1` as well as full semver, so a tag or a hand-typed
+// version does not fail the release build.
+function normalize(input) {
+  let version = String(input ?? '').trim();
+  version = version.replace(/^refs\/tags\//, '').replace(/^[vV]/, '');
+  if (/^\d+$/.test(version)) version += '.0.0';
+  else if (/^\d+\.\d+$/.test(version)) version += '.0';
+  return version;
+}
 
 function read(file) {
   return fs.readFileSync(file, 'utf8');
@@ -78,14 +89,15 @@ if (command === 'check') {
 }
 
 if (command === 'set') {
-  if (!argument || !SEMVER.test(argument)) {
+  const version = normalize(argument);
+  if (!SEMVER.test(version)) {
     console.error(`Invalid version "${argument ?? ''}". Expected semver, e.g. 1.2.0`);
     process.exit(1);
   }
-  writeJson(PACKAGE, argument);
-  writeJson(TAURI_CONF, argument);
-  writeCargo(argument);
-  console.log(`Version set to ${argument} in package.json, tauri.conf.json and Cargo.toml`);
+  writeJson(PACKAGE, version);
+  writeJson(TAURI_CONF, version);
+  writeCargo(version);
+  console.log(`Version set to ${version} in package.json, tauri.conf.json and Cargo.toml`);
   process.exit(0);
 }
 
