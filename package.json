@@ -14,6 +14,10 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
     "icon": "node scripts/make-icon.mjs 1024 src-tauri/icons/icon.png",
+    "version:get": "node scripts/set-version.mjs get",
+    "version:check": "node scripts/set-version.mjs check",
+    "version:set": "node scripts/set-version.mjs set",
+    "tauri": "tauri",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build"
   },

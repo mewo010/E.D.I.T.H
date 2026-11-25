@@ -56,6 +56,15 @@ cp .env.example .env        # optional — the app works without it
 npm run dev                 # http://localhost:3000
 ```
 
+### Keys you need
+
+| Key | Required? | What it unlocks | Where to get it |
+| --- | --- | --- | --- |
+| `GEMINI_API_KEY` | **Yes** — chat, tools, developer mode | Everything AI | https://aistudio.google.com/apikey (free tier works) |
+| `TAVILY_API_KEY` **or** `BRAVE_SEARCH_API_KEY` | Optional | Live web research + the `web_search` tool | https://app.tavily.com · https://api-dashboard.search.brave.com |
+
+Nothing else is needed: SQLite, sessions and encryption are local. There is no auth provider, mail service, payment provider or analytics to configure. Enter keys in **Settings → AI** / **Settings → Integrations** (encrypted at rest) or seed them in `.env`.
+
 Production build:
 
 ```bash
@@ -112,6 +121,23 @@ npm run desktop:build    # produces installers in src-tauri/target/release/bundl
 Architecture: the desktop window loads the local E.D.I.T.H. server (`http://127.0.0.1:3000`), so the desktop app shares the same API, database, memory and settings as the browser app. Tauri's notification plugin is enabled for native notifications.
 
 **Honest limitation:** the backend is not embedded as a Tauri sidecar in this configuration. Start the server (`npm start`) before launching a packaged desktop build, or add the Node binary as a Tauri sidecar. This environment has no Rust toolchain, so the desktop binary was **not compiled or tested here** — only the configuration, Rust sources and icons are provided.
+
+### Releasing installers to GitHub Releases
+
+The version lives in three files that must agree: `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. `scripts/set-version.mjs` keeps them in sync.
+
+```bash
+npm run version:check          # fail on drift (CI runs this)
+npm run version:set 1.1.0      # write the same version to all three files
+
+git tag v1.1.0 && git push origin v1.1.0
+```
+
+Pushing a `v*.*.*` tag runs [`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml) on `windows-latest`: it installs Node 22 and stable Rust, applies the tag version to all three files, runs `npm run typecheck` and `npm test`, builds the NSIS `.exe` and `.msi` installers on the `x86_64-pc-windows-msvc` target, publishes a GitHub Release with generated release notes plus `SHA256SUMS.txt`, and keeps the installers as workflow artifacts. Tags containing a hyphen (`v1.1.0-beta.1`) are marked as pre-releases. You can also run the workflow manually with a version input; it then creates the tag at the selected commit.
+
+The installer needs a signing certificate to avoid Windows SmartScreen warnings. Add one (and set the Tauri `certificateThumbprint` / `signCommand`) before distributing publicly.
+
+The workflow has **not been executed here** — this environment is Linux with no Rust toolchain and no Windows runner, so the YAML, version script and Tauri config are verified only by local checks (`version:check`, typecheck, tests, `vite build`), not by a real CI run.
 
 ## Security model
 
