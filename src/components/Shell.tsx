@@ -9,11 +9,17 @@ import {
   ListTodo,
   Menu,
   MessagesSquare,
+  Mic,
+  MicOff,
+  Monitor,
   Settings as SettingsIcon,
+  ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useVoiceActivation } from './VoiceActivation';
+import { desktopApi } from '../lib/api';
 import { StatusDot } from './ui';
 
 const NAV = [
@@ -22,6 +28,7 @@ const NAV = [
   { to: '/memory', label: 'Memory', icon: Brain },
   { to: '/productivity', label: 'Productivity', icon: ListTodo },
   { to: '/developer', label: 'Developer', icon: Code2 },
+  { to: '/desktop', label: 'PC Control', icon: Monitor },
   { to: '/settings', label: 'Settings', icon: SettingsIcon },
 ];
 
@@ -31,6 +38,7 @@ const TITLES: Record<string, { title: string; subtitle: string }> = {
   '/memory': { title: 'Memory Core', subtitle: 'Approved long-term knowledge' },
   '/productivity': { title: 'Productivity', subtitle: 'Tasks, reminders, notes and projects' },
   '/developer': { title: 'Developer Workspace', subtitle: 'Code generation, review and analysis' },
+  '/desktop': { title: 'PC Control', subtitle: 'Applications, windows, files, screen and system' },
   '/settings': { title: 'System Settings', subtitle: 'Configuration, integrations and security' },
 };
 
@@ -90,6 +98,61 @@ function Brand() {
         <p className="truncate font-tech text-[9px] uppercase tracking-[0.2em] text-muted/70">Even Dead, I'm The Hero</p>
       </div>
     </div>
+  );
+}
+
+function VoiceStatusControl() {
+  const { micEnabled, setMicEnabled, label, wakeEnabled, wakeState, wakeError } = useVoiceActivation();
+  return (
+    <button
+      type="button"
+      onClick={() => void setMicEnabled(!micEnabled)}
+      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-tech text-[10px] uppercase tracking-[0.14em] transition ${
+        micEnabled
+          ? wakeEnabled && wakeState === 'listening'
+            ? 'border-pos/35 bg-pos/10 text-pos'
+            : 'border-cyan/20 bg-cyan/[0.05] text-cyan'
+          : 'border-neg/35 bg-neg/10 text-neg'
+      }`}
+      aria-pressed={micEnabled}
+      title={
+        micEnabled
+          ? wakeEnabled
+            ? wakeError ?? 'Microphone active — click to mute all listening'
+            : 'Microphone ready — click to mute all listening'
+          : 'Microphone muted — click to allow push-to-talk and the wake word'
+      }
+    >
+      {micEnabled ? <Mic size={11} /> : <MicOff size={11} />}
+      <span className="hidden md:inline">{label}</span>
+      {micEnabled && wakeEnabled && wakeState === 'listening' && <StatusDot tone="ok" pulse />}
+    </button>
+  );
+}
+
+function EmergencyStopButton() {
+  const { status, toast, refreshStatus } = useApp();
+  if (!status?.desktop.enabled) return null;
+  const stopped = status.desktop.emergencyStopped;
+  return (
+    <button
+      type="button"
+      className={`btn-icon ${stopped ? 'text-neg' : 'hover:text-neg'}`}
+      title={stopped ? 'Emergency stop engaged — open PC Control to clear it' : 'Emergency stop: block every PC action now'}
+      aria-label={stopped ? 'Emergency stop engaged' : 'Emergency stop'}
+      onClick={() => {
+        if (stopped) return;
+        void desktopApi
+          .emergencyStop()
+          .then(() => {
+            toast('Emergency stop engaged — PC control is blocked', 'success');
+            void refreshStatus();
+          })
+          .catch((error: Error) => toast(error.message, 'error'));
+      }}
+    >
+      <ShieldAlert size={16} className={stopped ? 'text-neg' : ''} />
+    </button>
   );
 }
 
@@ -203,9 +266,11 @@ export function Shell({ children }: { children: ReactNode }) {
             <p className="hidden truncate text-[11px] text-muted sm:block">{meta.subtitle}</p>
           </div>
           <div className="flex items-center gap-3">
-            <span className="hidden items-center gap-1.5 rounded-md border border-cyan/15 bg-cyan/[0.05] px-2 py-1 font-tech text-[10px] uppercase tracking-[0.16em] text-cyan sm:inline-flex">
+            <span className="hidden items-center gap-1.5 rounded-md border border-cyan/15 bg-cyan/[0.05] px-2 py-1 font-tech text-[10px] uppercase tracking-[0.16em] text-cyan xl:inline-flex">
               <Activity size={11} /> {aiReady ? 'systems nominal' : 'setup required'}
             </span>
+            <VoiceStatusControl />
+            <EmergencyStopButton />
             <Clock />
             <NavLink
               to="/settings"

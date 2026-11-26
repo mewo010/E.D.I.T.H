@@ -8,7 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "tsx watch --clear-screen=false server/index.ts",
+    "dev": "tsx watch --clear-screen=false --ignore '**/vite.config.ts.timestamp-*' --ignore 'dist/**' server/index.ts",
     "build": "vite build",
     "start": "cross-env NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc --noEmit",
@@ -24,6 +24,8 @@
     "desktop:build": "tauri build"
   },
   "dependencies": {
+    "@picovoice/porcupine-web": "^4.0.1",
+    "@tauri-apps/api": "^2.12.5",
     "better-sqlite3": "^11.10.0",
     "cookie-parser": "^1.4.7",
     "express": "^4.22.3",

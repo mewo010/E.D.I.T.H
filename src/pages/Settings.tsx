@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import type { AiPrefs, GeneralPrefs, MemoryPrefs, SessionInfo, VoicePrefs } from '@shared/types';
+import type {
+  AiPrefs,
+  GeneralPrefs,
+  MemoryPrefs,
+  NeuralVoice,
+  NeuralVoiceProvider,
+  SessionInfo,
+  VoicePrefs,
+  VoiceStyle,
+} from '@shared/types';
 import {
   AlertTriangle,
   Brain,
@@ -12,6 +21,7 @@ import {
   Languages,
   Lock,
   Mic,
+  Monitor,
   Plug,
   RefreshCw,
   Save,
@@ -22,6 +32,8 @@ import {
   Volume2,
 } from 'lucide-react';
 import { Chip, Field, Panel, SavedFlash, Spinner, StatusDot, Toggle } from '../components/ui';
+import { VoiceActivationSettings } from '../components/VoiceActivationSettings';
+import { DesktopSettings } from '../components/DesktopSettings';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { formatDateTime, relativeTime } from '../lib/format';
@@ -30,6 +42,7 @@ const SECTIONS = [
   { id: 'general', label: 'General', icon: Cpu },
   { id: 'ai', label: 'AI Engine', icon: Sparkles },
   { id: 'voice', label: 'Voice', icon: Mic },
+  { id: 'desktop', label: 'Desktop', icon: Monitor },
   { id: 'memory', label: 'Memory', icon: Brain },
   { id: 'integrations', label: 'Integrations', icon: Plug },
   { id: 'security', label: 'Security', icon: ShieldCheck },
@@ -64,6 +77,10 @@ export default function Settings() {
   const [modelList, setModelList] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [voiceKeys, setVoiceKeys] = useState<Record<NeuralVoiceProvider, string>>({ openai: '', elevenlabs: '' });
+  const [savingVoiceKey, setSavingVoiceKey] = useState<NeuralVoiceProvider | null>(null);
+  const [neuralVoices, setNeuralVoices] = useState<NeuralVoice[]>([]);
+  const [loadingVoices, setLoadingVoices] = useState(false);
 
   useEffect(() => {
     if (!prefs) return;
@@ -72,6 +89,24 @@ export default function Settings() {
     setVoicePrefs(prefs.voice);
     setMemory(prefs.memory);
   }, [prefs]);
+
+  useEffect(() => {
+    if (section !== 'voice' || !voicePrefs) return;
+    const state = settings?.voice.providers.find((p) => p.provider === voicePrefs.provider);
+    if (state?.voices.length) setNeuralVoices(state.voices);
+    if (!state?.configured) return;
+    let cancelled = false;
+    api
+      .voiceVoices(voicePrefs.provider)
+      .then((result) => {
+        if (!cancelled) setNeuralVoices(result.voices);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, voicePrefs?.provider, settings?.voice.activeEngine]);
 
   useEffect(() => {
     if (section !== 'security') return;
@@ -147,6 +182,58 @@ export default function Settings() {
       setTestResult(null);
     } catch (error) {
       toast((error as Error).message, 'error');
+    }
+  };
+
+  const saveVoiceKey = async (provider: NeuralVoiceProvider) => {
+    const key = voiceKeys[provider].trim();
+    if (key.length < 8) {
+      toast('Enter a valid API key before saving.', 'error');
+      return;
+    }
+    setSavingVoiceKey(provider);
+    try {
+      const result = await api.setCredential(provider === 'openai' ? 'openai_tts' : 'elevenlabs', key);
+      setVoiceKeys((current) => ({ ...current, [provider]: '' }));
+      await Promise.all([refreshSettings(), refreshStatus()]);
+      if (result.test) {
+        toast(
+          result.test.ok
+            ? `${provider === 'openai' ? 'OpenAI speech' : 'ElevenLabs'} key saved and verified`
+            : `Key saved, but verification failed: ${result.test.message}`,
+          result.test.ok ? 'success' : 'error',
+        );
+      } else {
+        toast('Voice provider key saved (encrypted)', 'success');
+      }
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    } finally {
+      setSavingVoiceKey(null);
+    }
+  };
+
+  const removeVoiceKey = async (provider: NeuralVoiceProvider) => {
+    try {
+      await api.deleteCredential(provider === 'openai' ? 'openai_tts' : 'elevenlabs');
+      await Promise.all([refreshSettings(), refreshStatus()]);
+      setNeuralVoices([]);
+      toast('Voice provider key removed', 'success');
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    }
+  };
+
+  const loadNeuralVoices = async (provider: NeuralVoiceProvider) => {
+    setLoadingVoices(true);
+    try {
+      const result = await api.voiceVoices(provider);
+      setNeuralVoices(result.voices);
+      toast(`${result.voices.length} ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} voice(s) available`, 'success');
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    } finally {
+      setLoadingVoices(false);
     }
   };
 
@@ -457,8 +544,104 @@ export default function Settings() {
 
           {/* ── VOICE ── */}
           {section === 'voice' && voicePrefs && (
+            <>
             <Panel title="Voice" action={<SavedFlash show={savedSection === 'voice'} />}>
-              <div className="space-y-3 p-4">
+              <div className="space-y-4 p-4">
+                <div>
+                  <p className="mb-2 font-tech text-[11px] uppercase tracking-[0.16em] text-muted">Speech engine</p>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {([
+                      { id: 'auto', title: 'Auto', text: 'Neural when a provider key exists, otherwise the system voice.' },
+                      { id: 'neural', title: 'Neural', text: 'Always use the selected cloud provider. Falls back if it fails.' },
+                      { id: 'browser', title: 'System voice', text: 'Offline browser/OS speech. No audio leaves this machine.' },
+                    ] as const).map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => setVoicePrefs({ ...voicePrefs, engine: option.id })}
+                        aria-pressed={voicePrefs.engine === option.id}
+                        className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                          voicePrefs.engine === option.id
+                            ? 'border-cyan/50 bg-cyan/10 text-ink'
+                            : 'border-cyan/10 bg-cyan/[0.02] text-muted hover:border-cyan/30'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 text-[11.5px] font-medium">
+                          {option.title}
+                          {option.id === 'neural' && (
+                            <Chip tone={voice.neuralReady ? 'pos' : 'warn'}>{voice.neuralReady ? 'ready' : 'no key'}</Chip>
+                          )}
+                        </span>
+                        <span className="mt-1 block text-[10px] leading-snug text-muted/70">{option.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(settings?.voice.providers ?? []).map((provider) => {
+                  const isPreferred = voicePrefs.provider === provider.provider;
+                  return (
+                    <div
+                      key={provider.provider}
+                      className={`rounded-lg border px-3 py-2.5 ${
+                        isPreferred ? 'border-cyan/35 bg-cyan/[0.05]' : 'border-cyan/10 bg-cyan/[0.02]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-[12px] font-medium text-ink">{provider.name}</p>
+                        <Chip tone={provider.configured ? 'pos' : 'muted'}>
+                          {provider.configured ? 'configured' : 'not configured'}
+                        </Chip>
+                        {isPreferred && <Chip tone="cyan">preferred</Chip>}
+                        <button
+                          type="button"
+                          className="ml-auto text-[10.5px] text-muted transition hover:text-cyan"
+                          onClick={() => setVoicePrefs({ ...voicePrefs, provider: provider.provider })}
+                          disabled={isPreferred}
+                        >
+                          {isPreferred ? 'selected' : 'Use this provider'}
+                        </button>
+                      </div>
+                      <p className="mt-1 text-[10.5px] leading-snug text-muted/70">{provider.detail}</p>
+                      <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+                        <Field label="API key" className="flex-1">
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={voiceKeys[provider.provider]}
+                            onChange={(event) =>
+                              setVoiceKeys({ ...voiceKeys, [provider.provider]: event.target.value })
+                            }
+                            placeholder={provider.configured ? 'replace stored key' : 'paste key'}
+                            className="field font-mono"
+                          />
+                        </Field>
+                        <button
+                          type="button"
+                          className="btn-primary h-[38px]"
+                          disabled={savingVoiceKey === provider.provider || !voiceKeys[provider.provider].trim()}
+                          onClick={() => void saveVoiceKey(provider.provider)}
+                        >
+                          {savingVoiceKey === provider.provider ? <Spinner className="h-4 w-4" /> : <KeyRound size={14} />} Save & verify
+                        </button>
+                        {provider.configured && (
+                          <button
+                            type="button"
+                            className="btn-ghost h-[38px]"
+                            onClick={() => void removeVoiceKey(provider.provider)}
+                          >
+                            <Trash2 size={14} /> Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <p className="rounded border border-cyan/10 bg-abyss/60 px-2.5 py-2 text-[10.5px] leading-snug text-muted/70">
+                  Groq generates text, not speech, so a neural voice needs its own provider. Keys are encrypted with AES-256-GCM
+                  on the server; the browser only ever receives audio. Without a key, E.D.I.T.H. uses the browser voice below.
+                </p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div className="rounded-lg border border-cyan/10 bg-cyan/[0.03] px-3 py-2">
                     <p className="flex items-center gap-1.5 text-[11.5px] text-ink">
@@ -485,18 +668,66 @@ export default function Settings() {
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="Voice" hint="Voice availability is controlled by the operating system and browser.">
+                  <Field
+                    label="Neural voice"
+                    hint={
+                      voicePrefs.provider === 'elevenlabs'
+                        ? 'Voices from your ElevenLabs library. Pick one with a British male accent for the cinematic register.'
+                        : 'OpenAI speech voices. Onyx is the deepest; the accent is approximate, not guaranteed British.'
+                    }
+                  >
+                    <div className="flex gap-1.5">
+                      <select
+                        className="field"
+                        value={voicePrefs.neuralVoiceId ?? ''}
+                        onChange={(event) =>
+                          setVoicePrefs({ ...voicePrefs, neuralVoiceId: event.target.value || null })
+                        }
+                      >
+                        <option value="">Provider default</option>
+                        {neuralVoices.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn-ghost px-2"
+                        onClick={() => void loadNeuralVoices(voicePrefs.provider)}
+                        disabled={loadingVoices || !voice.neuralReady}
+                        aria-label="Load provider voices"
+                        title="Load voices from the provider"
+                      >
+                        {loadingVoices ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw size={13} />}
+                      </button>
+                    </div>
+                  </Field>
+                  <Field label="System voice (fallback)" hint="Used when neural speech is unavailable or you choose the system engine.">
                     <select
                       className="field"
                       value={voicePrefs.voiceURI ?? ''}
                       onChange={(event) => setVoicePrefs({ ...voicePrefs, voiceURI: event.target.value || null })}
                     >
-                      <option value="">System default</option>
+                      <option value="">Automatic (prefers British English)</option>
                       {voice.voices.map((v) => (
                         <option key={v.voiceURI} value={v.voiceURI}>
                           {v.name} ({v.lang})
                         </option>
                       ))}
+                    </select>
+                  </Field>
+                  <Field label="Delivery style" hint="Applies to every spoken line: instructions for neural voices, modulation for the system voice.">
+                    <select
+                      className="field"
+                      value={voicePrefs.style}
+                      onChange={(event) => setVoicePrefs({ ...voicePrefs, style: event.target.value as VoiceStyle })}
+                    >
+                      <option value="calm">Calm — conversation</option>
+                      <option value="info">Information — neutral</option>
+                      <option value="success">Success — confident</option>
+                      <option value="warning">Warning — serious</option>
+                      <option value="urgent">Urgent — concise</option>
                     </select>
                   </Field>
                   <Field label="Language tag" hint="BCP-47 tag used for recognition and synthesis, e.g. en-US.">
@@ -518,7 +749,7 @@ export default function Settings() {
                       className="w-full accent-cyan"
                     />
                   </Field>
-                  <Field label={`Pitch — ${voicePrefs.pitch.toFixed(2)}`}>
+                  <Field label={`Pitch — ${voicePrefs.pitch.toFixed(2)}`} hint="System voice only; neural voices keep their own timbre.">
                     <input
                       type="range"
                       min={0}
@@ -526,6 +757,17 @@ export default function Settings() {
                       step={0.05}
                       value={voicePrefs.pitch}
                       onChange={(event) => setVoicePrefs({ ...voicePrefs, pitch: Number(event.target.value) })}
+                      className="w-full accent-cyan"
+                    />
+                  </Field>
+                  <Field label={`Volume — ${Math.round(voicePrefs.volume * 100)}%`}>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={voicePrefs.volume}
+                      onChange={(event) => setVoicePrefs({ ...voicePrefs, volume: Number(event.target.value) })}
                       className="w-full accent-cyan"
                     />
                   </Field>
@@ -537,18 +779,32 @@ export default function Settings() {
                       description="When enabled, new replies are read aloud. Auto-speech never blocks the text response."
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <Toggle
+                      checked={voicePrefs.streamChunks}
+                      onChange={(next) => setVoicePrefs({ ...voicePrefs, streamChunks: next })}
+                      label="Stream speech sentence by sentence"
+                      description="Starts speaking after the first sentence and synthesises the next while it plays. Turn off to wait for the whole reply."
+                    />
+                  </div>
                 </div>
+                {voice.lastError && (
+                  <p className="rounded border border-warn/25 bg-warn/10 px-2.5 py-2 text-[10.5px] leading-snug text-warn/90">
+                    {voice.lastError}
+                  </p>
+                )}
                 <p className="rounded border border-cyan/10 bg-abyss/60 px-2.5 py-2 text-[10.5px] leading-snug text-muted/70">
                   <Languages size={11} className="mr-1 inline" />
-                  E.D.I.T.H. does not listen in the background. Recognition starts only on an explicit action and stops when
-                  it ends. An external speech provider can be added behind the same hook interface.
+                  Engine in use: {voice.engineInUse ?? 'idle'} · {voice.neuralReady ? 'neural provider available' : 'system voice only'}.
+                  E.D.I.T.H. does not listen in the background: recognition starts only on an explicit action and stops when it ends.
+                  Save before testing so the preview uses the same settings as chat.
                 </p>
               </div>
               <div className="flex justify-between border-t border-cyan/10 px-4 py-3">
                 <button
                   type="button"
                   className="btn-ghost"
-                  onClick={() => voice.speak('Voice module online. Systems nominal.', voicePrefs)}
+                  onClick={() => voice.speak('Voice module online. All systems nominal.', voicePrefs)}
                   disabled={!voice.supported}
                 >
                   <Volume2 size={14} /> Test voice
@@ -558,7 +814,12 @@ export default function Settings() {
                 </button>
               </div>
             </Panel>
+            <VoiceActivationSettings />
+            </>
           )}
+
+          {/* ── DESKTOP ── */}
+          {section === 'desktop' && <DesktopSettings />}
 
           {/* ── MEMORY ── */}
           {section === 'memory' && memory && (

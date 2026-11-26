@@ -107,6 +107,7 @@ export function redact(text: string): string {
     .replace(/(AIza[0-9A-Za-z_-]{10,})/g, 'AIza•••redacted')
     .replace(/(gsk_[A-Za-z0-9]{10,})/g, 'gsk_•••redacted')
     .replace(/(sk-[A-Za-z0-9_-]{10,})/g, 'sk-•••redacted')
+    .replace(/(sk_[A-Za-z0-9_-]{10,})/g, 'sk_•••redacted')
     .replace(/(tvly-[A-Za-z0-9_-]{6,})/g, 'tvly-•••redacted')
     .replace(/(key=)[^&\s]+/gi, '$1•••redacted');
 }

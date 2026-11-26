@@ -27,6 +27,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
+mod desktop;
+
 const APP_ORIGIN: &str = "http://127.0.0.1:3000";
 const HEALTH_ADDRESS: &str = "127.0.0.1:3000";
 const SIDECAR_NAME: &str = "edith-server";
@@ -257,6 +259,10 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![
+            desktop::desktop_execute,
+            desktop::desktop_info
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
 

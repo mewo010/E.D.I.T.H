@@ -121,12 +121,71 @@ export interface AiStatus {
   usingEnvKey: boolean;
 }
 
+export type VoiceEngine = 'auto' | 'neural' | 'browser';
+
+/** Neural text-to-speech providers. Groq performs no speech synthesis. */
+export type NeuralVoiceProvider = 'openai' | 'elevenlabs';
+
+/** Delivery style applied to every spoken line. */
+export type VoiceStyle = 'calm' | 'info' | 'success' | 'warning' | 'urgent';
+
 export interface VoicePrefs {
   autoSpeak: boolean;
   rate: number;
   pitch: number;
+  /** Playback gain, 0–1. Applies to neural audio and browser utterances. */
+  volume: number;
+  /** Browser (system) voice URI — the fallback engine. */
   voiceURI: string | null;
   language: string;
+  /** `auto` uses a configured neural provider, else the system voice. */
+  engine: VoiceEngine;
+  provider: NeuralVoiceProvider;
+  neuralVoiceId: string | null;
+  style: VoiceStyle;
+  /** Synthesise sentence by sentence and start playback before the reply ends. */
+  streamChunks: boolean;
+  /** Local wake-word detection; off unless the operator enables it. */
+  wakeEnabled: boolean;
+  wakePhrase: string;
+  /** Detection sensitivity, 0–1. */
+  wakeSensitivity: number;
+  /** True when a custom .ppn keyword model was uploaded for a non-built-in phrase. */
+  wakeKeywordConfigured?: boolean;
+  pushToTalkShortcut: string;
+  /** Return to listening after every reply. */
+  handsFree: boolean;
+  /** Send a push-to-talk transcript without pressing enter. */
+  autoSubmitTranscript: boolean;
+  /** Speaking (or pressing push-to-talk) cancels playback. */
+  interruptOnSpeech: boolean;
+  /** Master microphone switch. When false every capture path stops. */
+  microphoneEnabled: boolean;
+  microphoneDeviceId: string | null;
+}
+
+export interface NeuralVoice {
+  id: string;
+  name: string;
+  provider: NeuralVoiceProvider;
+  description: string;
+}
+
+export interface VoiceProviderState {
+  provider: NeuralVoiceProvider;
+  name: string;
+  configured: boolean;
+  detail: string;
+  /** Static catalogue for OpenAI; empty for ElevenLabs until a key exists. */
+  voices: NeuralVoice[];
+}
+
+export interface VoiceStatus {
+  /** Which engine actually speaks now, given the saved preferences and keys. */
+  activeEngine: 'neural' | 'browser';
+  activeProvider: NeuralVoiceProvider | null;
+  providers: VoiceProviderState[];
+  styles: VoiceStyle[];
 }
 
 export interface GeneralPrefs {
@@ -155,15 +214,31 @@ export interface MemoryPrefs {
   maxInjected: number;
 }
 
+export interface DesktopPrefs {
+  /** Master switch for every PC-control operation. */
+  enabled: boolean;
+  /** Sticky stop: blocks every operation until the operator clears it. */
+  emergencyStopped: boolean;
+  /** Per-operation overrides; missing keys fall back to the policy defaults. */
+  permissions: Record<string, DesktopPermissionLevel>;
+  /** Extra approved folders beyond the defaults (Desktop, Documents, Downloads, Projects). */
+  extraRoots: string[];
+  /** Targets used by "prepare my development environment". */
+  workspace: { apps: string[]; folders: string[]; urls: string[] };
+  /** Opt-in clipboard history. Nothing is captured unless the user asks for it. */
+  clipboardHistoryEnabled: boolean;
+}
+
 export interface CollectPrefs {
   general: GeneralPrefs;
   ai: AiPrefs;
   voice: VoicePrefs;
   memory: MemoryPrefs;
+  desktop: DesktopPrefs;
 }
 
 export interface IntegrationState {
-  provider: 'groq' | 'tavily' | 'brave';
+  provider: 'groq' | 'tavily' | 'brave' | 'openai_tts' | 'elevenlabs' | 'picovoice';
   name: string;
   configured: boolean;
   status: 'connected' | 'not_configured' | 'error';
@@ -174,6 +249,7 @@ export interface IntegrationState {
 export interface SystemStatus {
   server: { ok: boolean; uptimeSeconds: number; version: string; database: string };
   ai: AiStatus;
+  desktop: DesktopStatus;
   counts: {
     conversations: number;
     messages: number;
@@ -200,4 +276,118 @@ export interface SearchResult {
   url: string;
   snippet: string;
   score?: number;
+}
+
+// ── Windows PC control ────────────────────────────────────────────────────
+
+export type DesktopPermissionLevel = 'allow' | 'ask' | 'deny';
+
+export type DesktopCategory = 'apps' | 'windows' | 'files' | 'clipboard' | 'screen' | 'system' | 'workspace';
+
+export type DesktopRisk = 'read' | 'write' | 'destructive';
+
+export interface DesktopOpMeta {
+  op: string;
+  label: string;
+  category: DesktopCategory;
+  risk: DesktopRisk;
+  defaultPermission: DesktopPermissionLevel;
+}
+
+export interface DesktopHostInfo {
+  /** A Tauri window is connected and can execute native operations. */
+  connected: boolean;
+  platform: string;
+  /** Native layer version, e.g. "1.0.0". */
+  version: string;
+  capabilities: string[];
+  lastSeenAt: string | null;
+}
+
+export interface DesktopRoot {
+  id: string;
+  label: string;
+  path: string;
+  exists: boolean;
+}
+
+export interface DesktopStatus {
+  enabled: boolean;
+  emergencyStopped: boolean;
+  /** The server process itself runs on Windows. */
+  nativePlatform: boolean;
+  host: DesktopHostInfo;
+  permissions: Record<string, DesktopPermissionLevel>;
+  ops: DesktopOpMeta[];
+  roots: DesktopRoot[];
+  workspace: DesktopPrefs['workspace'];
+  clipboardHistoryEnabled: boolean;
+}
+
+export interface DesktopApp {
+  name: string;
+  /** Absolute shortcut or executable path. */
+  target: string;
+  source: 'start-menu' | 'desktop' | 'custom';
+}
+
+export interface DesktopWindow {
+  id: number;
+  title: string;
+  process: string;
+  pid: number;
+  minimized: boolean;
+  maximized: boolean;
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+export interface DesktopProcessInfo {
+  name: string;
+  pid: number;
+  memoryMb: number;
+}
+
+export interface DesktopSystemMetrics {
+  os: { platform: string; release: string; version: string; arch: string; hostname: string };
+  cpu: { usagePercent: number; cores: number; model: string; loadAverage: number[] };
+  memory: { totalMb: number; usedMb: number; freeMb: number; usagePercent: number };
+  uptimeSeconds: number;
+  battery: { present: boolean; percent: number; charging: boolean; acConnected: boolean } | null;
+  network: { connected: boolean; addresses: { name: string; address: string; family: string }[] };
+  processes: { count: number; top: DesktopProcessInfo[] };
+  capturedAt: string;
+}
+
+export interface DesktopClipboardEntry {
+  id: string;
+  text: string;
+  createdAt: string;
+  source: 'assistant' | 'user';
+}
+
+export interface DesktopExecResult {
+  ok: boolean;
+  op: string;
+  summary: string;
+  data: unknown;
+}
+
+export interface VoiceActivationStatus {
+  /** Picovoice access key stored server-side, enabling client-side detection. */
+  wakeConfigured: boolean;
+  keywordKind: 'builtin' | 'custom';
+  keywordFile: boolean;
+  /** Reason the wake engine cannot start, when it cannot. */
+  reason: string | null;
+  provider: 'porcupine';
+}
+
+export interface DesktopScreenshot {
+  id: string;
+  url: string;
+  width: number;
+  height: number;
+  createdAt: string;
+  /** Present when the operator saved it to an approved folder. */
+  savedPath?: string;
 }

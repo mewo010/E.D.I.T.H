@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Shell } from './components/Shell';
+import { VoiceActivationProvider } from './components/VoiceActivation';
 import { AICore } from './components/AICore';
 import { Splash } from './components/Splash';
 import { Onboarding } from './components/Onboarding';
@@ -11,6 +12,7 @@ const Chat = lazy(() => import('./pages/Chat'));
 const MemoryPage = lazy(() => import('./pages/MemoryPage'));
 const Productivity = lazy(() => import('./pages/Productivity'));
 const Developer = lazy(() => import('./pages/Developer'));
+const Desktop = lazy(() => import('./pages/Desktop'));
 const Settings = lazy(() => import('./pages/Settings'));
 
 function LoadingScreen() {
@@ -81,20 +83,23 @@ export default function App() {
   if (prefs && !prefs.general.onboarded) return <Onboarding />;
 
   return (
-    <Shell>
-      <StartupRedirect />
-      <Suspense fallback={<RouteFallback />}>
-        <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/chat" element={<Chat />} />
-          <Route path="/chat/:conversationId" element={<Chat />} />
-          <Route path="/memory" element={<MemoryPage />} />
-          <Route path="/productivity" element={<Productivity />} />
-          <Route path="/developer" element={<Developer />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Suspense>
-    </Shell>
+    <VoiceActivationProvider>
+      <Shell>
+        <StartupRedirect />
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/chat" element={<Chat />} />
+            <Route path="/chat/:conversationId" element={<Chat />} />
+            <Route path="/memory" element={<MemoryPage />} />
+            <Route path="/productivity" element={<Productivity />} />
+            <Route path="/developer" element={<Developer />} />
+            <Route path="/desktop" element={<Desktop />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+      </Shell>
+    </VoiceActivationProvider>
   );
 }

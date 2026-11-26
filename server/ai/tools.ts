@@ -12,6 +12,7 @@ import * as repo from '../repo.js';
 import { evaluateExpression, formatNumber } from './calculator.js';
 import { activeSearchProvider, webSearch } from './websearch.js';
 import { getAiStatus, getPrefs } from '../settings.js';
+import { DESKTOP_TOOLS } from '../desktop/tools.js';
 import type { MemoryCategory, Priority, SearchResult } from '../../shared/types.js';
 
 export interface ToolContext {
@@ -37,7 +38,8 @@ export interface ToolDefinition {
   description: string;
   parameters: JsonSchema;
   schema: z.ZodTypeAny;
-  requiresConfirmation?: boolean;
+  /** A boolean, or a predicate that inspects the validated-ish args and saved permissions. */
+  requiresConfirmation?: boolean | ((ctx: ToolContext, args: Record<string, unknown>) => boolean);
   /** Availability gate; unavailable tools are not advertised to the model. */
   available: (ctx: ToolContext) => boolean;
   execute: (args: unknown, ctx: ToolContext) => Promise<ToolResult>;
@@ -359,7 +361,18 @@ export const TOOLS: ToolDefinition[] = [
   searchMemoryTool,
   appStatusTool,
   webSearchTool,
+  ...DESKTOP_TOOLS,
 ];
+
+/** Resolve whether this call needs explicit human approval. */
+export function needsConfirmation(
+  tool: ToolDefinition,
+  ctx: ToolContext,
+  args: Record<string, unknown>,
+): boolean {
+  if (typeof tool.requiresConfirmation === 'function') return tool.requiresConfirmation(ctx, args);
+  return !!tool.requiresConfirmation;
+}
 
 export function getTool(name: string): ToolDefinition | undefined {
   return TOOLS.find((t) => t.name === name);
@@ -410,7 +423,7 @@ export function toolCatalogue(ctx: ToolContext = { userId: LOCAL_USER_ID }) {
     name: t.name,
     description: t.description,
     enabled: t.available(ctx),
-    requiresConfirmation: !!t.requiresConfirmation,
+    requiresConfirmation: typeof t.requiresConfirmation === 'function' ? true : !!t.requiresConfirmation,
   }));
 }
 

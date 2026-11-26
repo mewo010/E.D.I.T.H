@@ -21,5 +21,9 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Windows-only dependencies for the native desktop automation layer.
+[target.'cfg(windows)'.dependencies]
+png = "0.17"
+
 [features]
 custom-protocol = ["tauri/custom-protocol"]

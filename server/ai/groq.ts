@@ -7,7 +7,7 @@
  */
 import { GROQ_BASE, RETRYABLE_STATUS, redact } from '../config.js';
 import type { AiPrefs, ToolCallRecord } from '../../shared/types.js';
-import { executeTool, getTool, logToolActivity, openAiToolDefinitions } from './tools.js';
+import { executeTool, getTool, logToolActivity, needsConfirmation, openAiToolDefinitions } from './tools.js';
 
 export interface GroqToolCall {
   id: string;
@@ -342,11 +342,12 @@ export async function runGroq(opts: GroqRunOptions): Promise<GroqRunResult> {
 
       const tool = getTool(name);
       opts.handlers.onToolStart(name, args);
+      const requiresConfirmation = tool ? needsConfirmation(tool, { userId: opts.userId }, args) : false;
 
       let record: ToolCallRecord;
       if (!tool) {
         record = { name, args, ok: false, summary: `Unknown tool "${name}".` };
-      } else if (tool.requiresConfirmation) {
+      } else if (requiresConfirmation) {
         const decision = await opts.handlers.onConfirm({
           tool: name,
           args,

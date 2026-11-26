@@ -18,6 +18,9 @@ import {
 } from '../settings.js';
 import { listGroqModels, testGroqConnection } from '../ai/groq.js';
 import { activeSearchProvider, webSearch } from '../ai/websearch.js';
+import { testVoiceProvider, voiceStatus } from '../voice/tts.js';
+import { wakeStatus } from '../voice/wake.js';
+import { desktopStatus } from '../desktop/ops.js';
 import { executeTool, toolCatalogue } from '../ai/tools.js';
 import { activity, listSessions } from '../security.js';
 import { APP_VERSION, DEFAULT_MODEL, GROQ_MODELS, IS_PROD } from '../config.js';
@@ -29,6 +32,9 @@ const PROVIDERS = {
   groq: 'groq_api_key',
   tavily: 'tavily_api_key',
   brave: 'brave_search_api_key',
+  openai_tts: 'openai_tts_api_key',
+  elevenlabs: 'elevenlabs_api_key',
+  picovoice: 'picovoice_api_key',
 } as const;
 type Provider = keyof typeof PROVIDERS;
 
@@ -104,6 +110,9 @@ function integrations(): IntegrationState[] {
     build('groq', 'Groq', 'Primary intelligence engine.'),
     build('tavily', 'Tavily Search', 'Live web research provider.'),
     build('brave', 'Brave Search', 'Live web research provider (fallback).'),
+    build('elevenlabs', 'ElevenLabs', 'Cinematic neural voice provider.'),
+    build('openai_tts', 'OpenAI Speech', 'Expressive neural voice provider.'),
+    build('picovoice', 'Picovoice', 'Local wake-word detection (Porcupine, on-device).'),
   ];
 }
 
@@ -117,6 +126,7 @@ systemRouter.get('/status', (req, res) => {
       database: 'sqlite (local)',
     },
     ai: getAiStatus(userId),
+    desktop: desktopStatus(userId),
     counts: repo.globalCounts(userId),
     tools: toolCatalogue({ userId }),
     integrations: integrations(),
@@ -149,8 +159,35 @@ const voiceSchema = z.object({
   autoSpeak: z.boolean(),
   rate: z.number().min(0.5).max(2),
   pitch: z.number().min(0).max(2),
+  volume: z.number().min(0).max(1),
   voiceURI: z.string().max(300).nullable(),
   language: z.string().max(20),
+  engine: z.enum(['auto', 'neural', 'browser']),
+  provider: z.enum(['openai', 'elevenlabs']),
+  neuralVoiceId: z.string().max(160).nullable(),
+  style: z.enum(['calm', 'info', 'success', 'warning', 'urgent']),
+  streamChunks: z.boolean(),
+  wakeEnabled: z.boolean(),
+  wakePhrase: z.string().min(2).max(60),
+  wakeSensitivity: z.number().min(0).max(1),
+  pushToTalkShortcut: z.string().min(3).max(60),
+  handsFree: z.boolean(),
+  autoSubmitTranscript: z.boolean(),
+  interruptOnSpeech: z.boolean(),
+  microphoneEnabled: z.boolean(),
+  microphoneDeviceId: z.string().max(200).nullable(),
+});
+const desktopSchema = z.object({
+  enabled: z.boolean(),
+  emergencyStopped: z.boolean(),
+  permissions: z.record(z.enum(['allow', 'ask', 'deny'])),
+  extraRoots: z.array(z.string().max(400)).max(20),
+  workspace: z.object({
+    apps: z.array(z.string().max(120)).max(12),
+    folders: z.array(z.string().max(400)).max(12),
+    urls: z.array(z.string().max(400)).max(12),
+  }),
+  clipboardHistoryEnabled: z.boolean(),
 });
 const memorySchema = z.object({
   autoRetrieve: z.boolean(),
@@ -167,7 +204,11 @@ systemRouter.get('/settings', (req, res) => {
       groq: credentialInfo(PROVIDERS.groq, userId),
       tavily: credentialInfo(PROVIDERS.tavily, userId),
       brave: credentialInfo(PROVIDERS.brave, userId),
+      openai_tts: credentialInfo(PROVIDERS.openai_tts, userId),
+      elevenlabs: credentialInfo(PROVIDERS.elevenlabs, userId),
     },
+    voice: voiceStatus(userId),
+    voiceActivation: wakeStatus(getPrefs(userId).voice, userId),
     searchProvider: activeSearchProvider(),
     models: [...GROQ_MODELS],
     defaultModel: DEFAULT_MODEL,
@@ -181,6 +222,7 @@ systemRouter.put('/settings', (req, res) => {
     ai: aiSchema.partial().optional(),
     voice: voiceSchema.partial().optional(),
     memory: memorySchema.partial().optional(),
+    desktop: desktopSchema.partial().optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -193,7 +235,7 @@ systemRouter.put('/settings', (req, res) => {
 
 systemRouter.post('/settings/credentials', async (req, res) => {
   const schema = z.object({
-    provider: z.enum(['groq', 'tavily', 'brave']),
+    provider: z.enum(['groq', 'tavily', 'brave', 'openai_tts', 'elevenlabs', 'picovoice']),
     key: z.string().min(8).max(500),
   });
   const parsed = schema.safeParse(req.body ?? {});
@@ -219,6 +261,17 @@ systemRouter.post('/settings/credentials', async (req, res) => {
       recordAiError(test.message);
       recordIntegration('groq', 'error', test.message);
     }
+    res.json({ ok: true, saved: true, test });
+    return;
+  }
+  if (parsed.data.provider === 'openai_tts' || parsed.data.provider === 'elevenlabs') {
+    const voiceProvider = parsed.data.provider === 'openai_tts' ? 'openai' : 'elevenlabs';
+    const test = await testVoiceProvider(voiceProvider, key);
+    recordIntegration(
+      parsed.data.provider,
+      test.ok ? 'connected' : 'error',
+      test.message,
+    );
     res.json({ ok: true, saved: true, test });
     return;
   }

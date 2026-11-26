@@ -1,14 +1,20 @@
 /**
- * Voice I/O built on the browser Web Speech APIs.
+ * Voice I/O.
  *
- * Reality check (surfaced in the UI): recognition is only available in
- * Chromium-family browsers and requires a secure context + microphone
- * permission. Firefox has no SpeechRecognition implementation. E.D.I.T.H.
- * never claims background/always-on listening — recognition only runs while
- * the user explicitly starts it.
+ * Recognition: browser Web Speech API (Chromium only, no background listening).
+ *
+ * Synthesis: a provider-aware engine. Saved preferences choose between a
+ * neural provider (OpenAI speech or ElevenLabs, synthesised server-side so the
+ * key never reaches the browser) and the local browser voice. Replies are
+ * normalised for speech, split into sentence chunks, and streamed: the next
+ * chunk is fetched while the current one plays, so speech starts long before
+ * the whole answer exists and can be interrupted instantly.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { VoicePrefs } from '@shared/types';
+import type { SpeechChunk } from '../lib/api';
+import { speakChunk } from '../lib/api';
+import { browserStyleModulation, normalizeForSpeech, pickBrowserVoice, splitForSpeech } from '@shared/speech';
+import type { VoicePrefs, VoiceStyle } from '@shared/types';
 
 // Minimal typings for the vendor-prefixed Web Speech API.
 interface SpeechRecognitionAlternative {
@@ -176,46 +182,62 @@ export function useSpeechRecognition(options: {
   return { supported, listening, interim, error, start, stop, cancel, clearError: () => setError(null) };
 }
 
+// ── Synthesis ─────────────────────────────────────────────────────────────
+
+/** @deprecated Use `normalizeForSpeech` from `@shared/speech`; kept for callers. */
+export function speechFriendly(text: string): string {
+  return normalizeForSpeech(text);
+}
+
 export interface SynthesisState {
+  /** Any engine can speak (browser voice or a configured neural provider). */
   supported: boolean;
+  browserSupported: boolean;
+  /** At least one neural provider has a key on the server. */
+  neuralReady: boolean;
+  /** Engine used by the most recent utterance. */
+  engineInUse: 'neural' | 'browser' | null;
   voices: SpeechSynthesisVoice[];
   speaking: boolean;
   paused: boolean;
-  /** `onDone` runs after playback finishes (or immediately if nothing plays). */
-  speak: (text: string, prefs: VoicePrefs, onDone?: () => void) => void;
+  activeVoiceName: string | null;
+  /** Non-fatal problem from the last attempt (e.g. provider failure + fallback). */
+  lastError: string | null;
+  speak: (text: string, prefs: VoicePrefs, onDone?: () => void, style?: VoiceStyle) => void;
   stop: () => void;
   pause: () => void;
   resume: () => void;
-  activeVoiceName: string | null;
+  clearError: () => void;
 }
 
-/** Strip Markdown so spoken output stays natural. */
-export function speechFriendly(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, ' Code block omitted. ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_>]/g, '')
-    .replace(/\|/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 4000);
+const CHUNK_CHARS = 380;
+
+function clampRate(value: number): number {
+  return Number.isFinite(value) ? Math.min(2, Math.max(0.5, value)) : 1;
 }
 
-export function useSpeechSynthesis(): SynthesisState {
-  const supported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): SynthesisState {
+  const neuralReady = Boolean(config.neuralReady);
+  const browserSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [speaking, setSpeaking] = useState(false);
   const [paused, setPaused] = useState(false);
   const [activeVoiceName, setActiveVoiceName] = useState<string | null>(null);
+  const [engineInUse, setEngineInUse] = useState<'neural' | 'browser' | null>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
+
   // Invalidates callbacks of a cancelled utterance: speechSynthesis.cancel()
   // still fires 'end' on the old one, which must not resume listening early.
   const utteranceSeq = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const audioDoneRef = useRef<(() => void) | null>(null);
+  const neuralReadyRef = useRef(neuralReady);
+  neuralReadyRef.current = neuralReady;
 
   useEffect(() => {
-    if (!supported) return;
+    if (!browserSupported) return;
     const load = () => setVoices(window.speechSynthesis.getVoices());
     load();
     window.speechSynthesis.addEventListener('voiceschanged', load);
@@ -223,27 +245,81 @@ export function useSpeechSynthesis(): SynthesisState {
       window.speechSynthesis.removeEventListener('voiceschanged', load);
       window.speechSynthesis.cancel();
     };
-  }, [supported]);
+  }, [browserSupported]);
 
-  const speak = useCallback(
-    (text: string, prefs: VoicePrefs, onDone?: () => void) => {
-      if (!supported || !text.trim()) {
+  const teardownPlayback = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.src = '';
+      audioRef.current = null;
+    }
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+    audioDoneRef.current?.();
+    audioDoneRef.current = null;
+    if (browserSupported) window.speechSynthesis.cancel();
+    setPaused(false);
+  }, [browserSupported]);
+
+  const playAudio = useCallback(
+    (chunk: SpeechChunk, prefs: VoicePrefs) =>
+      new Promise<void>((resolve) => {
+        const url = URL.createObjectURL(chunk.blob);
+        objectUrlRef.current = url;
+        const audio = new Audio(url);
+        audioRef.current = audio;
+        audio.volume = Math.min(1, Math.max(0, Number.isFinite(prefs.volume) ? prefs.volume : 1));
+        // Providers that apply speed themselves are played at natural rate.
+        audio.playbackRate = chunk.speedApplied ? 1 : clampRate(prefs.rate);
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          audioDoneRef.current = null;
+          if (objectUrlRef.current === url) {
+            URL.revokeObjectURL(url);
+            objectUrlRef.current = null;
+          }
+          if (audioRef.current === audio) audioRef.current = null;
+          resolve();
+        };
+        audioDoneRef.current = finish;
+        audio.onended = finish;
+        audio.onerror = () => {
+          setLastError('The generated audio could not be played.');
+          finish();
+        };
+        void audio.play().catch((error: unknown) => {
+          setLastError(`Audio playback was blocked: ${(error as Error).message}`);
+          finish();
+        });
+      }),
+    [],
+  );
+
+  const speakWithBrowser = useCallback(
+    (text: string, prefs: VoicePrefs, onDone: (() => void) | undefined, style: VoiceStyle, seq: number) => {
+      if (!browserSupported || !text.trim()) {
         onDone?.();
         return;
       }
-      const seq = ++utteranceSeq.current;
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(speechFriendly(text));
-      utterance.lang = prefs.language || 'en-US';
-      utterance.rate = Math.min(2, Math.max(0.5, prefs.rate));
-      utterance.pitch = Math.min(2, Math.max(0, prefs.pitch));
+      const modulation = browserStyleModulation(style);
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = prefs.language || 'en-GB';
+      utterance.rate = clampRate(prefs.rate * modulation.rate);
+      utterance.pitch = Math.min(2, Math.max(0, prefs.pitch * modulation.pitch));
+      utterance.volume = Math.min(1, Math.max(0, prefs.volume * modulation.volume));
       const available = window.speechSynthesis.getVoices();
-      const chosen =
-        available.find((v) => v.voiceURI === prefs.voiceURI) ??
-        available.find((v) => v.lang === prefs.language && v.localService) ??
-        available.find((v) => v.lang.startsWith(prefs.language.split('-')[0]));
+      const chosen = pickBrowserVoice(available, prefs.voiceURI, utterance.lang);
       if (chosen) utterance.voice = chosen;
+      setEngineInUse('browser');
       utterance.onstart = () => {
+        if (seq !== utteranceSeq.current) return;
         setSpeaking(true);
         setActiveVoiceName(chosen?.name ?? null);
       };
@@ -262,28 +338,137 @@ export function useSpeechSynthesis(): SynthesisState {
       };
       window.speechSynthesis.speak(utterance);
     },
-    [supported],
+    [browserSupported],
+  );
+
+  const speak = useCallback(
+    (text: string, prefs: VoicePrefs, onDone?: () => void, style?: VoiceStyle) => {
+      const seq = ++utteranceSeq.current;
+      teardownPlayback();
+      setLastError(null);
+
+      const normalized = normalizeForSpeech(text);
+      if (!normalized) {
+        onDone?.();
+        return;
+      }
+      const chosenStyle: VoiceStyle = style ?? prefs.style ?? 'calm';
+      const wantsNeural = prefs.engine !== 'browser' && neuralReadyRef.current;
+
+      if (!wantsNeural) {
+        if (prefs.engine === 'neural' && !neuralReadyRef.current) {
+          setLastError('No neural voice provider is configured — using the system voice.');
+        }
+        speakWithBrowser(normalized, prefs, onDone, chosenStyle, seq);
+        return;
+      }
+
+      setEngineInUse('neural');
+      setActiveVoiceName(prefs.neuralVoiceId ?? prefs.provider);
+      const chunks = prefs.streamChunks ? splitForSpeech(normalized, CHUNK_CHARS) : [normalized];
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setSpeaking(true);
+
+      const fetchChunk = (index: number) =>
+        speakChunk(
+          {
+            text: chunks[index],
+            style: chosenStyle,
+            provider: prefs.provider,
+            voiceId: prefs.neuralVoiceId,
+            speed: clampRate(prefs.rate),
+          },
+          controller.signal,
+        );
+
+      void (async () => {
+        let pending: Promise<SpeechChunk> = fetchChunk(0);
+        for (let index = 0; index < chunks.length; index++) {
+          let chunk: SpeechChunk;
+          try {
+            chunk = await pending;
+          } catch (error) {
+            if (controller.signal.aborted || seq !== utteranceSeq.current) return;
+            const message = (error as Error).message || 'Neural speech failed.';
+            setLastError(`${message} Falling back to the system voice.`);
+            const remaining = chunks.slice(index).join(' ');
+            speakWithBrowser(remaining, prefs, onDone, chosenStyle, seq);
+            return;
+          }
+          if (seq !== utteranceSeq.current) return;
+
+          // Begin synthesising the next chunk before playing this one.
+          const next = index + 1 < chunks.length ? fetchChunk(index + 1) : null;
+          if (next) next.catch(() => undefined);
+
+          await playAudio(chunk, prefs);
+          if (seq !== utteranceSeq.current) return;
+          if (!next) break;
+          pending = next;
+        }
+        setSpeaking(false);
+        setPaused(false);
+        setActiveVoiceName(null);
+        onDone?.();
+      })();
+    },
+    [playAudio, speakWithBrowser, teardownPlayback],
   );
 
   const stop = useCallback(() => {
-    if (!supported) return;
     utteranceSeq.current += 1;
-    window.speechSynthesis.cancel();
+    teardownPlayback();
     setSpeaking(false);
-    setPaused(false);
-  }, [supported]);
+    setActiveVoiceName(null);
+  }, [teardownPlayback]);
 
   const pause = useCallback(() => {
-    if (!supported) return;
-    window.speechSynthesis.pause();
-    setPaused(true);
-  }, [supported]);
+    if (audioRef.current) {
+      audioRef.current.pause();
+      setPaused(true);
+      return;
+    }
+    if (browserSupported) {
+      window.speechSynthesis.pause();
+      setPaused(true);
+    }
+  }, [browserSupported]);
 
   const resume = useCallback(() => {
-    if (!supported) return;
-    window.speechSynthesis.resume();
-    setPaused(false);
-  }, [supported]);
+    if (audioRef.current) {
+      void audioRef.current.play().catch(() => undefined);
+      setPaused(false);
+      return;
+    }
+    if (browserSupported) {
+      window.speechSynthesis.resume();
+      setPaused(false);
+    }
+  }, [browserSupported]);
 
-  return { supported, voices, speaking, paused, speak, stop, pause, resume, activeVoiceName };
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+      if (browserSupported) window.speechSynthesis.cancel();
+    };
+  }, [browserSupported]);
+
+  return {
+    supported: browserSupported || neuralReady,
+    browserSupported,
+    neuralReady,
+    engineInUse,
+    voices,
+    speaking,
+    paused,
+    activeVoiceName,
+    lastError,
+    speak,
+    stop,
+    pause,
+    resume,
+    clearError: () => setLastError(null),
+  };
 }

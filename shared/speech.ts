@@ -1,0 +1,282 @@
+/**
+ * Text preparation for speech synthesis.
+ *
+ * Shared by the client (before a line is spoken) and covered by unit tests.
+ * The goal is to remove Markdown scaffolding and expand the few constructs
+ * that text-to-speech engines read badly, without rewriting the sentence.
+ * Numbers are deliberately left as digits: modern neural voices read "1,240"
+ * and "18%" correctly, while spelling them out here would break other cases.
+ */
+import type { VoiceStyle } from './types.js';
+
+export const SPEECH_STYLES: VoiceStyle[] = ['calm', 'info', 'success', 'warning', 'urgent'];
+
+const ABBREVIATIONS: Array<[RegExp, string]> = [
+  [/\be\.g\./gi, 'for example'],
+  [/\bi\.e\./gi, 'that is'],
+  [/\betc\.?/gi, 'et cetera'],
+  [/\bvs\.?/gi, 'versus'],
+  [/\bapprox\./gi, 'approximately'],
+  [/\bw\/o\b/gi, 'without'],
+  [/\bw\//gi, 'with'],
+  [/\bdept\./gi, 'department'],
+  [/\bfig\./gi, 'figure'],
+  [/(?<=\b[A-Z])\.(?=[A-Z]\.)/g, ''], // U.S. → US
+  [/\s*&\s*/g, ' and '],
+  [/\s*→\s*/g, ' to '],
+  [/\s*≤\s*/g, ' less than or equal to '],
+  [/\s*≥\s*/g, ' greater than or equal to '],
+];
+
+const UNITS: Array<[RegExp, string]> = [
+  [/\b(\d+(?:\.\d+)?)\s?GB\b/g, '$1 gigabytes'],
+  [/\b(\d+(?:\.\d+)?)\s?MB\b/g, '$1 megabytes'],
+  [/\b(\d+(?:\.\d+)?)\s?KB\b/g, '$1 kilobytes'],
+  [/\b(\d+(?:\.\d+)?)\s?TB\b/g, '$1 terabytes'],
+  [/\b(\d+(?:\.\d+)?)\s?GHz\b/g, '$1 gigahertz'],
+  [/\b(\d+(?:\.\d+)?)\s?MHz\b/g, '$1 megahertz'],
+  [/\b(\d+(?:\.\d+)?)\s?ms\b/g, '$1 milliseconds'],
+  [/\b(\d+(?:\.\d+)?)\s?kg\b/g, '$1 kilograms'],
+  [/\b(\d+(?:\.\d+)?)\s?km\b/g, '$1 kilometres'],
+];
+
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/** `2026-11-26` → `26 November 2026`. Invalid dates are left untouched. */
+export function expandIsoDate(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return iso;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return iso;
+  return `${day} ${MONTHS[month - 1]} ${match[1]}`;
+}
+
+/** `14:05` → `2:05 pm`; already-12-hour or out-of-range values are untouched. */
+export function expandClockTime(time: string): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(time);
+  if (!match) return time;
+  const hours = Number(match[1]);
+  const minutes = match[2];
+  if (hours > 23) return time;
+  const suffix = hours < 12 ? 'am' : 'pm';
+  const twelve = hours % 12 === 0 ? 12 : hours % 12;
+  return `${twelve}:${minutes} ${suffix}`;
+}
+
+function expandArithmetic(text: string): string {
+  return text
+    .replace(/(\d)\s*\+\s*(\d)/g, '$1 plus $2')
+    .replace(/(\d)\s*=\s*(\d)/g, '$1 equals $2')
+    .replace(/(\d)\s*×\s*(\d)/g, '$1 times $2')
+    .replace(/(\d)\s*÷\s*(\d)/g, '$1 divided by $2');
+}
+
+function expandCurrencyAndUnits(text: string): string {
+  let out = text
+    .replace(/\$\s?(\d[\d,]*(?:\.\d+)?)/g, '$1 dollars')
+    .replace(/£\s?(\d[\d,]*(?:\.\d+)?)/g, '$1 pounds')
+    .replace(/€\s?(\d[\d,]*(?:\.\d+)?)/g, '$1 euros');
+  for (const [pattern, replacement] of UNITS) out = out.replace(pattern, replacement);
+  return out;
+}
+
+/**
+ * Strip Markdown, expand dates/times/units, and produce one natural line of
+ * prose. Code blocks are summarised rather than read aloud.
+ */
+export function normalizeForSpeech(text: string, max = 4000): string {
+  if (!text) return '';
+  let out = text;
+
+  out = out.replace(/```[\s\S]*?```/g, ' Code block omitted. ');
+  out = out.replace(/`([^`]+)`/g, '$1');
+  out = out.replace(/!\[[^\]]*\]\([^)]*\)/g, '');
+  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1');
+  out = out.replace(/\bhttps?:\/\/\S+/g, 'link');
+  out = out.replace(/<[^>]+>/g, ' ');
+
+  out = out.replace(/^#{1,6}\s+/gm, '');
+  out = out.replace(/^\s*>\s?/gm, '');
+  out = out.replace(/^\s*[-*+]\s+/gm, '');
+  out = out.replace(/^\s*\d+[.)]\s+/gm, '');
+  out = out.replace(/\|/g, ' ');
+
+  // Sentence punctuation at line boundaries keeps list items from running on.
+  out = out.replace(/\n{2,}/g, '. ');
+  out = out.replace(/\n/g, '. ');
+
+  out = out.replace(/[*_~]/g, '');
+  out = out.replace(/\s+/g, ' ').trim();
+  out = out.replace(/(?:\.\s*){3,}/g, '. ');
+  out = out.replace(/\.\s*\./g, '.');
+
+  out = out.replace(/\bv(\d+(?:\.\d+){1,3})\b/gi, 'version $1');
+  for (const [pattern, replacement] of ABBREVIATIONS) out = out.replace(pattern, replacement);
+
+  out = out.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (match) => expandIsoDate(match));
+  out = out.replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g, (match) => expandClockTime(match));
+  out = out.replace(/\b(\d+(?:\.\d+)?)\s?%/g, '$1 percent');
+  out = expandCurrencyAndUnits(out);
+  out = expandArithmetic(out);
+
+  // Common file extensions are spelled out so the voice does not skip the dot.
+  out = out.replace(/\.(tsx|ts|jsx|js|json|md|css|html|py|rs|toml|yml|yaml)\b/gi, (_m, ext: string) => {
+    return ` dot ${ext.toUpperCase()}`;
+  });
+
+  out = out.replace(/\s+/g, ' ').trim();
+  // Text that was only formatting (bullets, rules, blank lines) is silent.
+  if (!/[A-Za-z0-9]/.test(out)) return '';
+  return out.slice(0, max);
+}
+
+/**
+ * Split spoken text into utterance-sized chunks so playback can begin while
+ * the rest is still being synthesised. Sentence boundaries are preferred;
+ * overly long sentences fall back to commas and finally a hard cut.
+ */
+export function splitForSpeech(text: string, maxChars = 400): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const sentences = splitSentences(clean);
+  const chunks: string[] = [];
+  let current = '';
+
+  const pushCurrent = () => {
+    if (current.trim()) chunks.push(current.trim());
+    current = '';
+  };
+
+  for (const sentence of sentences) {
+    if (sentence.length > maxChars) {
+      pushCurrent();
+      for (const piece of splitLongSentence(sentence, maxChars)) chunks.push(piece);
+      continue;
+    }
+    if ((current + ' ' + sentence).trim().length > maxChars) pushCurrent();
+    current = `${current} ${sentence}`.trim();
+  }
+  pushCurrent();
+  return chunks;
+}
+
+const NON_TERMINAL = new Set([
+  'mr',
+  'mrs',
+  'ms',
+  'dr',
+  'prof',
+  'sr',
+  'jr',
+  'st',
+  'vs',
+  'etc',
+  'e.g',
+  'i.e',
+  'approx',
+  'fig',
+  'dept',
+  'no',
+]);
+
+function splitSentences(text: string): string[] {
+  const parts = text.split(/(?<=[.!?])\s+/);
+  const out: string[] = [];
+  for (const part of parts) {
+    const previous = out[out.length - 1];
+    const lastWord = previous?.match(/([A-Za-z.]+)\.$/)?.[1]?.toLowerCase();
+    // Re-attach a fragment that only ended because of an abbreviation, a
+    // single-letter initial or a decimal number.
+    if (previous && (lastWord === undefined || NON_TERMINAL.has(lastWord) || /\b\d+$/.test(previous))) {
+      out[out.length - 1] = `${previous} ${part}`;
+    } else {
+      out.push(part);
+    }
+  }
+  return out;
+}
+
+function splitLongSentence(sentence: string, maxChars: number): string[] {
+  const pieces: string[] = [];
+  let current = '';
+  for (const clause of sentence.split(/(?<=[,;:])\s+/)) {
+    if (clause.length > maxChars) {
+      if (current.trim()) pieces.push(current.trim());
+      current = '';
+      // Wrap on word boundaries so a hard split never cuts a word in half.
+      let line = '';
+      for (const word of clause.split(/\s+/)) {
+        if ((line + ' ' + word).trim().length > maxChars) {
+          if (line.trim()) pieces.push(line.trim());
+          line = word;
+        } else {
+          line = `${line} ${word}`.trim();
+        }
+      }
+      if (line.trim()) pieces.push(line.trim());
+      continue;
+    }
+    if ((current + ' ' + clause).trim().length > maxChars) {
+      if (current.trim()) pieces.push(current.trim());
+      current = clause;
+    } else {
+      current = `${current} ${clause}`.trim();
+    }
+  }
+  if (current.trim()) pieces.push(current.trim());
+  return pieces.filter(Boolean);
+}
+
+/**
+ * Browser-engine modulation per delivery style. Neural providers receive a
+ * proper style profile server-side; this only shapes the fallback voice.
+ */
+export function browserStyleModulation(style: VoiceStyle): { rate: number; pitch: number; volume: number } {
+  switch (style) {
+    case 'warning':
+      return { rate: 0.94, pitch: 0.96, volume: 1 };
+    case 'urgent':
+      return { rate: 1.08, pitch: 1, volume: 1 };
+    case 'success':
+      return { rate: 1.02, pitch: 1.03, volume: 1 };
+    case 'info':
+      return { rate: 1, pitch: 1, volume: 1 };
+    case 'calm':
+    default:
+      return { rate: 0.97, pitch: 0.98, volume: 1 };
+  }
+}
+
+/** Choose the best local voice: exact saved URI, then British English, then language. */
+export function pickBrowserVoice<T extends { voiceURI: string; lang: string; name: string; localService?: boolean }>(
+  voices: T[],
+  voiceURI: string | null,
+  language: string,
+): T | undefined {
+  if (voiceURI) {
+    const exact = voices.find((v) => v.voiceURI === voiceURI);
+    if (exact) return exact;
+  }
+  const base = (language || 'en-US').split('-')[0];
+  const british = voices.find((v) => /^en[-_]GB$/i.test(v.lang) && v.localService !== false);
+  if (base === 'en' && british) return british;
+  const sameLanguage = voices.find((v) => v.lang === language && v.localService !== false);
+  if (sameLanguage) return sameLanguage;
+  return voices.find((v) => v.lang.startsWith(base));
+}

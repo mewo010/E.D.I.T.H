@@ -2,13 +2,23 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react';
 import { api, type SettingsPayload } from '../lib/api';
 import { useSpeechSynthesis, type SynthesisState } from '../hooks/useSpeech';
-import type { AiPrefs, CollectPrefs, GeneralPrefs, MemoryPrefs, SystemStatus, VoicePrefs } from '@shared/types';
+import type {
+  AiPrefs,
+  CollectPrefs,
+  DesktopPrefs,
+  GeneralPrefs,
+  MemoryPrefs,
+  SystemStatus,
+  VoicePrefs,
+  VoiceStyle,
+} from '@shared/types';
 
 export interface PrefsPatch {
   general?: Partial<GeneralPrefs>;
   ai?: Partial<AiPrefs>;
   voice?: Partial<VoicePrefs>;
   memory?: Partial<MemoryPrefs>;
+  desktop?: Partial<DesktopPrefs>;
 }
 
 export type ToastKind = 'info' | 'success' | 'error';
@@ -31,7 +41,7 @@ interface AppContextValue {
   toasts: Toast[];
   dismissToast: (id: number) => void;
   voice: SynthesisState;
-  speak: (text: string, onEnd?: () => void) => void;
+  speak: (text: string, onEnd?: () => void, style?: VoiceStyle) => void;
   stopSpeaking: () => void;
   recognitionSupported: boolean;
 }
@@ -45,7 +55,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [bootError, setBootError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(1);
-  const voice = useSpeechSynthesis();
+  const [neuralReady, setNeuralReady] = useState(false);
+  const voice = useSpeechSynthesis({ neuralReady });
 
   const dismissToast = useCallback((id: number) => {
     setToasts((current) => current.filter((t) => t.id !== id));
@@ -72,6 +83,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const refreshSettings = useCallback(async () => {
     const next = await api.getSettings();
     setSettings(next);
+    setNeuralReady(next.voice?.activeEngine === 'neural');
   }, []);
 
   useEffect(() => {
@@ -82,6 +94,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         setStatus(statusResult);
         setSettings(settingsResult);
+        setNeuralReady(settingsResult.voice?.activeEngine === 'neural');
       } catch (error) {
         if (!cancelled) setBootError((error as Error).message);
       } finally {
@@ -117,6 +130,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ai: { ...current.prefs.ai, ...(patch.ai ?? {}) },
           voice: { ...current.prefs.voice, ...(patch.voice ?? {}) },
           memory: { ...current.prefs.memory, ...(patch.memory ?? {}) },
+          desktop: { ...current.prefs.desktop, ...(patch.desktop ?? {}) },
         };
         return { ...current, prefs: merged };
       });
@@ -132,12 +146,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const speak = useCallback(
-    (text: string, onEnd?: () => void) => {
+    (text: string, onEnd?: () => void, style?: VoiceStyle) => {
       if (!prefs) {
         onEnd?.();
         return;
       }
-      voice.speak(text, prefs.voice as VoicePrefs, onEnd);
+      voice.speak(text, prefs.voice as VoicePrefs, onEnd, style);
     },
     [prefs, voice],
   );

@@ -7,8 +7,18 @@ import type {
   AiStatus,
   CollectPrefs,
   Conversation,
+  DesktopApp,
+  DesktopClipboardEntry,
+  DesktopExecResult,
+  DesktopPermissionLevel,
+  DesktopPrefs,
+  DesktopStatus,
+  DesktopSystemMetrics,
+  DesktopWindow,
   Memory,
   Message,
+  NeuralVoice,
+  NeuralVoiceProvider,
   Note,
   Project,
   Reminder,
@@ -17,7 +27,12 @@ import type {
   SystemStatus,
   Task,
   ToolCallRecord,
+  VoiceActivationStatus,
+  VoiceStatus,
+  VoiceStyle,
 } from '@shared/types';
+
+export type CredentialProvider = 'groq' | 'tavily' | 'brave' | 'openai_tts' | 'elevenlabs' | 'picovoice';
 
 export class ApiError extends Error {
   status: number;
@@ -63,7 +78,9 @@ const del = (): RequestInit => ({ method: 'DELETE' });
 export interface SettingsPayload {
   prefs: CollectPrefs;
   ai: AiStatus;
-  credentials: Record<'groq' | 'tavily' | 'brave', { configured: boolean; source: string; hint: string }>;
+  credentials: Record<CredentialProvider, { configured: boolean; source: string; hint: string }>;
+  voice: VoiceStatus;
+  voiceActivation: VoiceActivationStatus;
   searchProvider: string | null;
   models: string[];
   defaultModel: string;
@@ -76,7 +93,7 @@ export const api = {
 
   getSettings: () => request<SettingsPayload>('/settings'),
   saveSettings: (body: Partial<CollectPrefs>) => request<{ prefs: CollectPrefs }>('/settings', put(body)),
-  setCredential: (provider: 'groq' | 'tavily' | 'brave', key: string) =>
+  setCredential: (provider: CredentialProvider, key: string) =>
     request<{ ok: boolean; test?: { ok: boolean; message: string; latencyMs: number; models?: string[] } }>(
       '/settings/credentials',
       json({ provider, key }),
@@ -88,6 +105,10 @@ export const api = {
       json({}),
     ),
   models: () => request<{ models: string[] }>('/settings/models'),
+
+  voiceStatus: () => request<VoiceStatus>('/voice/status'),
+  voiceVoices: (provider: NeuralVoiceProvider) =>
+    request<{ provider: NeuralVoiceProvider; voices: NeuralVoice[] }>(`/voice/voices?provider=${provider}`),
 
   sessions: () => request<{ sessions: SessionInfo[] }>('/sessions'),
   revokeSession: (id: string) => request<{ ok: boolean }>(`/sessions/${id}`, del()),
@@ -142,6 +163,51 @@ export const api = {
   webSearch: (q: string) =>
     request<{ results: SearchResult[]; provider: string }>(`/web/search?q=${encodeURIComponent(q)}`),
 };
+
+export interface SpeechChunk {
+  blob: Blob;
+  provider: string | null;
+  voiceId: string | null;
+  speedApplied: boolean;
+}
+
+/**
+ * Request one synthesised chunk. Resolves with MP3 bytes; the caller owns the
+ * object URL and playback so it can interrupt instantly.
+ */
+export async function speakChunk(
+  body: {
+    text: string;
+    style?: VoiceStyle;
+    provider?: NeuralVoiceProvider;
+    voiceId?: string | null;
+    speed?: number;
+  },
+  signal?: AbortSignal,
+): Promise<SpeechChunk> {
+  const res = await fetch('/api/voice/speech', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    let payload: { error?: string; code?: string } = {};
+    try {
+      payload = (await res.json()) as { error?: string; code?: string };
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(payload.error ?? `Speech request failed (${res.status})`, res.status, payload.code);
+  }
+  return {
+    blob: await res.blob(),
+    provider: res.headers.get('X-Voice-Provider'),
+    voiceId: res.headers.get('X-Voice-Id'),
+    speedApplied: res.headers.get('X-Voice-Speed-Applied') === '1',
+  };
+}
 
 export interface ChatStreamHandlers {
   onMeta?: (e: { conversationId: string; truncated?: boolean }) => void;
@@ -270,3 +336,42 @@ export const streamDeveloper = async (
 export async function confirmTool(id: string, approved: boolean, reason?: string): Promise<void> {
   await request('/chat/confirm', json({ id, approved, reason }));
 }
+
+// ── PC control & wake word ────────────────────────────────────────────────
+
+export interface WakeConfig extends VoiceActivationStatus {
+  /** Public client key: Porcupine runs on-device and needs it in the browser. */
+  accessKey: string | null;
+  keywordBase64: string | null;
+  phrase: string;
+  sensitivity: number;
+  enabled: boolean;
+}
+
+export const desktopApi = {
+  status: () => request<DesktopStatus>('/desktop/status'),
+  apps: () => request<{ apps: DesktopApp[]; hostConnected: boolean }>('/desktop/apps'),
+  windows: () => request<{ windows: DesktopWindow[]; hostConnected: boolean }>('/desktop/windows'),
+  system: () => request<DesktopSystemMetrics>('/desktop/system'),
+  activity: () => request<{ activity: ActivityEntry[] }>('/desktop/activity'),
+  execute: (op: string, args: Record<string, unknown> = {}, confirm = false) =>
+    request<DesktopExecResult>('/desktop/execute', json({ op, args, confirm })),
+  save: (patch: Partial<DesktopPrefs>) => request<DesktopStatus>('/desktop/settings', put(patch)),
+  setPermission: (permissions: Record<string, DesktopPermissionLevel>) =>
+    request<DesktopStatus>('/desktop/settings', put({ permissions })),
+  addRoot: (path: string) => request<{ roots: DesktopStatus['roots'] }>('/desktop/roots', json({ path })),
+  removeRoot: (path: string) =>
+    request<{ roots: DesktopStatus['roots'] }>(`/desktop/roots?path=${encodeURIComponent(path)}`, del()),
+  emergencyStop: () => request<DesktopStatus>('/desktop/emergency-stop', json({})),
+  clearEmergencyStop: () => request<DesktopStatus>('/desktop/emergency-stop/clear', json({})),
+  clipboardHistory: () =>
+    request<{ entries: DesktopClipboardEntry[]; enabled: boolean }>('/desktop/clipboard/history'),
+  clearClipboardHistory: () => request<{ cleared: number }>('/desktop/clipboard/history', del()),
+  screenshotUrl: (id: string) => `/api/desktop/screenshots/${id}`,
+};
+
+export const wakeApi = {
+  config: () => request<WakeConfig>('/voice/wake'),
+  saveKeyword: (file: string) => request<{ ok: boolean; bytes: number }>('/voice/wake/keyword', json({ file })),
+  removeKeyword: () => request<{ ok: boolean }>('/voice/wake/keyword', del()),
+};

@@ -6,7 +6,15 @@
 import crypto from 'node:crypto';
 import { db, LOCAL_USER_ID, nowIso } from './db.js';
 import { seal, unseal, DEFAULT_MODEL, normalizeModel } from './config.js';
-import type { AiPrefs, AiStatus, CollectPrefs, GeneralPrefs, MemoryPrefs, VoicePrefs } from '../shared/types.js';
+import type {
+  AiPrefs,
+  AiStatus,
+  CollectPrefs,
+  DesktopPrefs,
+  GeneralPrefs,
+  MemoryPrefs,
+  VoicePrefs,
+} from '../shared/types.js';
 
 export const DEFAULT_PREFS: CollectPrefs = {
   general: {
@@ -31,23 +39,50 @@ export const DEFAULT_PREFS: CollectPrefs = {
     autoSpeak: false,
     rate: 1,
     pitch: 1,
+    volume: 1,
     voiceURI: null,
-    language: 'en-US',
+    language: 'en-GB',
+    engine: 'auto',
+    provider: 'elevenlabs',
+    neuralVoiceId: null,
+    style: 'calm',
+    streamChunks: true,
+    wakeEnabled: false,
+    wakePhrase: 'hey edith',
+    wakeSensitivity: 0.5,
+    pushToTalkShortcut: 'Control+Shift+Space',
+    handsFree: false,
+    autoSubmitTranscript: true,
+    interruptOnSpeech: true,
+    microphoneEnabled: true,
+    microphoneDeviceId: null,
   },
   memory: {
     autoRetrieve: true,
     includeInPrompt: true,
     maxInjected: 12,
   },
+  desktop: {
+    // PC control is off until the operator enables it.
+    enabled: false,
+    emergencyStopped: false,
+    permissions: {},
+    extraRoots: [],
+    workspace: { apps: [], folders: [], urls: [] },
+    clipboardHistoryEnabled: false,
+  },
 };
 
-const SECTIONS = ['general', 'ai', 'voice', 'memory'] as const;
+const SECTIONS = ['general', 'ai', 'voice', 'memory', 'desktop'] as const;
 type Section = (typeof SECTIONS)[number];
 
 const ENV_KEYS: Record<string, string | undefined> = {
   groq_api_key: process.env.GROQ_API_KEY,
   tavily_api_key: process.env.TAVILY_API_KEY,
   brave_search_api_key: process.env.BRAVE_SEARCH_API_KEY,
+  openai_tts_api_key: process.env.OPENAI_API_KEY,
+  elevenlabs_api_key: process.env.ELEVENLABS_API_KEY,
+  picovoice_api_key: process.env.PICOVOICE_ACCESS_KEY,
 };
 
 export function getPrefs(userId = LOCAL_USER_ID): CollectPrefs {
@@ -77,6 +112,7 @@ export interface PrefsPatch {
   ai?: Partial<AiPrefs>;
   voice?: Partial<VoicePrefs>;
   memory?: Partial<MemoryPrefs>;
+  desktop?: Partial<DesktopPrefs>;
 }
 
 export function savePrefs(patch: PrefsPatch, userId = LOCAL_USER_ID): CollectPrefs {
@@ -89,7 +125,12 @@ export function savePrefs(patch: PrefsPatch, userId = LOCAL_USER_ID): CollectPre
   for (const section of SECTIONS) {
     const incoming = patch[section];
     if (!incoming) continue;
-    const merged = { ...current[section], ...incoming } as GeneralPrefs | AiPrefs | VoicePrefs | MemoryPrefs;
+    const merged = { ...current[section], ...incoming } as
+      | GeneralPrefs
+      | AiPrefs
+      | VoicePrefs
+      | MemoryPrefs
+      | DesktopPrefs;
     current[section] = merged as never;
     stmt.run(userId, section, JSON.stringify(merged), now);
   }
@@ -169,6 +210,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /AIza[0-9A-Za-z_-]{20,}/,
   /gsk_[A-Za-z0-9]{20,}/,
   /sk-[A-Za-z0-9_-]{20,}/,
+  /sk_[A-Za-z0-9_-]{20,}/,
   /tvly-[A-Za-z0-9_-]{10,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b(password|api[_ -]?key|access[_ -]?token|secret)\b\s*[:=]/i,

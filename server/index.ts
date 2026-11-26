@@ -19,6 +19,8 @@ import { memoriesRouter } from './routes/memories.js';
 import { productivityRouter } from './routes/productivity.js';
 import { systemRouter } from './routes/system.js';
 import { developerRouter } from './routes/developer.js';
+import { voiceRouter } from './routes/voice.js';
+import { desktopRouter } from './routes/desktop.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -36,10 +38,14 @@ app.use((_req, res, next) => {
       'Content-Security-Policy',
       [
         "default-src 'self'",
-        "script-src 'self'",
+        // 'wasm-unsafe-eval' lets the on-device wake-word engine instantiate
+        // its WebAssembly module; worker-src covers its audio worklet.
+        "script-src 'self' 'wasm-unsafe-eval'",
+        "worker-src 'self' blob:",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com data:",
-        "img-src 'self' data:",
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
         "connect-src 'self'",
         "base-uri 'self'",
         "form-action 'self'",
@@ -58,15 +64,23 @@ app.get('/healthz', (_req, res) => {
 
 const apiLimiter = rateLimit(600, 'api');
 const chatLimiter = rateLimit(30, 'chat');
+const voiceLimiter = rateLimit(90, 'voice');
+// The desktop channel is a long-lived SSE stream; panel calls are short bursts.
+const desktopLimiter = rateLimit(240, 'desktop');
 
 app.use('/api', apiLimiter, sessionMiddleware, requireSession);
 app.use('/api/chat', chatLimiter);
 app.use('/api/developer', chatLimiter);
+// Speech chunks are small but frequent while a reply is spoken.
+app.use('/api/voice/speech', voiceLimiter);
+app.use('/api/desktop', desktopLimiter);
 app.use('/api', chatRouter);
 app.use('/api', conversationsRouter);
 app.use('/api', memoriesRouter);
 app.use('/api', productivityRouter);
 app.use('/api', systemRouter);
+app.use('/api', voiceRouter);
+app.use('/api', desktopRouter);
 app.use('/api', developerRouter);
 
 app.use('/api', (_req, res) => {

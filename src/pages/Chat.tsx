@@ -39,6 +39,12 @@ import { useApp } from '../context/AppContext';
 import { useSpeechRecognition } from '../hooks/useSpeech';
 import { api, confirmTool, streamChat, streamRegenerate } from '../lib/api';
 import { copyText, formatTime, relativeTime } from '../lib/format';
+import {
+  registerVoiceCommandHandler,
+  reportVoicePhase,
+  takePendingVoiceCommand,
+  type VoiceCommand,
+} from '../lib/voiceBus';
 
 // Recognition errors that will not fix themselves on a retry.
 const FATAL_VOICE_ERRORS = new Set(['not-allowed', 'service-not-allowed', 'audio-capture']);
@@ -146,6 +152,8 @@ export default function Chat() {
   const recognitionRef = useRef<{ start: () => void; stop: () => void } | null>(null);
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
+  const pttRef = useRef(false);
+  const [pttActive, setPttActive] = useState(false);
 
   const aiReady = status?.ai.configured ?? false;
   const activeConversation = conversations.find((c) => c.id === conversationId) ?? null;
@@ -236,17 +244,103 @@ export default function Chat() {
         void sendMessage(text);
         return;
       }
+      if (pttRef.current) {
+        pttRef.current = false;
+        setPttActive(false);
+        if (prefs?.voice.autoSubmitTranscript) {
+          setDraft('');
+          void sendMessage(text);
+        } else {
+          setDraft((current) => (current ? `${current} ${text}` : text));
+        }
+        return;
+      }
       setDraft((current) => (current ? `${current} ${text}` : text));
+    },
+    // Barge-in: speech detected while E.D.I.T.H. is speaking stops the voice
+    // immediately, so a follow-up command never has to wait for playback.
+    onInterim: (text) => {
+      if (!prefs?.voice.interruptOnSpeech) return;
+      if (text.trim().length >= 2 && voiceRef.current.speaking) stopSpeaking();
     },
     onError: (code) => {
       lastVoiceErrorRef.current = code;
     },
     onEnd: () => {
+      if (pttRef.current) {
+        pttRef.current = false;
+        setPttActive(false);
+      }
       if (liveRef.current) resumeLiveListening();
     },
   });
 
   recognitionRef.current = { start: recognition.start, stop: recognition.stop };
+
+  // Publish the visible conversation phase for the header / AICore indicator.
+  useEffect(() => {
+    if (recognition.listening) reportVoicePhase('listening');
+    else if (streaming) reportVoicePhase(liveTools.length ? 'executing' : 'processing');
+    else if (voice.speaking) reportVoicePhase('speaking');
+    else reportVoicePhase('idle');
+  }, [liveTools.length, recognition.listening, streaming, voice.speaking]);
+
+  /** Wake word / push-to-talk commands arrive from the activation layer. */
+  const runVoiceCommand = useCallback(
+    (command: VoiceCommand) => {
+      if (command.type === 'ptt-start') {
+        if (!recognitionSupported) {
+          toast('Push-to-talk needs speech recognition. Use Chrome or Edge.', 'error');
+          return;
+        }
+        pttRef.current = true;
+        setPttActive(true);
+        // Interrupt first: playback stops and any reply still streaming is aborted.
+        if (voiceRef.current.speaking) stopSpeaking();
+        if (streamingRef.current) abortRef.current?.abort();
+        lastVoiceErrorRef.current = null;
+        liveRestartsRef.current = 0;
+        recognition.start();
+        return;
+      }
+      if (command.type === 'ptt-end') {
+        recognition.stop();
+        return;
+      }
+      if (command.type === 'wake') {
+        if (!aiReady) {
+          toast('Wake word heard, but Groq is not configured. Add a key in Settings → AI.', 'error');
+          return;
+        }
+        if (voiceRef.current.speaking) stopSpeaking();
+        if (liveRef.current) {
+          recognition.start();
+          return;
+        }
+        lastVoiceErrorRef.current = null;
+        liveRestartsRef.current = 0;
+        liveRef.current = true;
+        setLiveMode(true);
+      }
+    },
+    [aiReady, recognition, recognitionSupported, stopSpeaking, toast],
+  );
+
+  useEffect(
+    () =>
+      registerVoiceCommandHandler((command) => {
+        runVoiceCommand(command);
+        return true;
+      }),
+    [runVoiceCommand],
+  );
+
+  // A command that arrived while another page was open is replayed here.
+  useEffect(() => {
+    const pending = takePendingVoiceCommand();
+    if (pending) runVoiceCommand(pending);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Opening the microphone from an effect guarantees the hook has re-rendered
   // with `continuous` set for live mode before start() reads it.
@@ -283,7 +377,14 @@ export default function Chat() {
         setTimeout(
           () =>
             speak(spokenText, () => {
-              if (liveRef.current) resumeLiveListening(0);
+              if (liveRef.current) {
+                resumeLiveListening(0);
+              } else if (prefs?.voice.handsFree) {
+                // Hands-free mode keeps the loop going even for typed turns.
+                liveRef.current = true;
+                setLiveMode(true);
+                resumeLiveListening(0);
+              }
             }),
           150,
         );
@@ -291,7 +392,7 @@ export default function Chat() {
         resumeLiveListening();
       }
     },
-    [loadConversations, loadMessages, prefs?.voice.autoSpeak, refreshStatus, speak],
+    [loadConversations, loadMessages, prefs?.voice.autoSpeak, prefs?.voice.handsFree, refreshStatus, speak],
   );
 
   const sendMessage = useCallback(
@@ -305,6 +406,8 @@ export default function Chat() {
       }
 
       if (liveRef.current) recognitionRef.current?.stop();
+      // Typing a new message interrupts any reply still being spoken.
+      stopSpeaking();
       setError(null);
       streamingRef.current = true;
       setStreaming(true);
@@ -404,7 +507,7 @@ export default function Chat() {
         if (abortRef.current === controller) abortRef.current = null;
       }
     },
-    [aiReady, conversationId, finishStream, loadMessages, navigate, prefs?.voice.autoSpeak, streaming, toast],
+    [aiReady, conversationId, finishStream, loadMessages, navigate, prefs?.voice.autoSpeak, stopSpeaking, streaming, toast],
   );
 
   // Handle ?prompt= from the dashboard and ?new=1
@@ -448,6 +551,10 @@ export default function Chat() {
     }
     if (!recognitionSupported) {
       toast('Live voice needs speech recognition. Use Chrome or Edge.', 'error');
+      return;
+    }
+    if (prefs && !prefs.voice.microphoneEnabled) {
+      toast('The microphone is muted. Unmute it from the header or Settings → Voice.', 'error');
       return;
     }
     liveRestartsRef.current = 0;
@@ -889,13 +996,14 @@ export default function Chat() {
               <div className="flex items-end gap-2">
                 <button
                   type="button"
-                  disabled={!recognitionSupported || liveMode}
+                  disabled={!recognitionSupported || liveMode || (prefs ? !prefs.voice.microphoneEnabled : false)}
                   onClick={() => (recognition.listening ? recognition.stop() : recognition.start())}
                   className={`btn h-9 w-9 shrink-0 rounded-lg p-0 ${
                     recognition.listening
                       ? 'animate-pulse border border-cyan/60 bg-cyan/20 text-cyan'
                       : 'border border-cyan/15 bg-white/[0.02] text-muted hover:text-cyan'
                   }`}
+                  data-ptt={pttActive}
                   aria-label={recognition.listening ? 'Stop listening' : 'Start voice input'}
                   title={recognitionSupported ? 'Voice input' : 'Speech recognition is not supported in this browser'}
                 >
