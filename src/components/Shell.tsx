@@ -144,7 +144,7 @@ export function Shell({ children }: { children: ReactNode }) {
             </div>
             <p className="mt-1.5 truncate font-mono text-[11px] text-ink/80">{providerLabel}</p>
             <p className="mt-0.5 text-[10px] text-muted/70">
-              {aiReady ? 'Gemini link nominal' : 'Add an API key to enable'}
+              {aiReady ? 'Groq link nominal' : 'Add an API key to enable'}
             </p>
             <button
               type="button"

@@ -48,7 +48,7 @@ const SUGGESTIONS = [
   { icon: <ListTodo size={14} />, text: 'Summarise my open tasks and tell me what to prioritise.' },
   { icon: <Brain size={14} />, text: 'What do you remember about my preferences?' },
   { icon: <Calculator size={14} />, text: 'Calculate compound interest on 12,500 at 6.5% for 8 years.' },
-  { icon: <Globe size={14} />, text: 'Research the latest Gemini model capabilities and cite sources.' },
+  { icon: <Globe size={14} />, text: 'Research the latest Groq model capabilities and cite sources.' },
 ];
 
 function toolIcon(name: string) {
@@ -300,7 +300,7 @@ export default function Chat() {
       const body = text.trim();
       if (!options.regenerateMessageId && !body) return;
       if (!aiReady) {
-        setError({ code: 'ai_not_configured', message: 'Gemini is not configured. Add your API key in Settings → AI.' });
+        setError({ code: 'ai_not_configured', message: 'Groq is not configured. Add your API key in Settings → AI.' });
         return;
       }
 
@@ -414,7 +414,7 @@ export default function Chat() {
       handledPrompt.current = prompt;
       setSearchParams({}, { replace: true });
       if (aiReady) void sendMessage(prompt, { conversationId: undefined });
-      else setError({ code: 'ai_not_configured', message: 'Gemini is not configured. Add your API key in Settings → AI.' });
+      else setError({ code: 'ai_not_configured', message: 'Groq is not configured. Add your API key in Settings → AI.' });
     }
     if (searchParams.get('new') === '1') {
       setSearchParams({}, { replace: true });
@@ -717,7 +717,7 @@ export default function Chat() {
               <div>
                 <p className="font-tech text-[15px] text-ink">Ready when you are.</p>
                 <p className="mt-1 text-[12px] text-muted">
-                  {aiReady ? 'Type a message, speak, or start with a prompt below.' : 'Configure Gemini to begin a conversation.'}
+                  {aiReady ? 'Type a message, speak, or start with a prompt below.' : 'Configure Groq to begin a conversation.'}
                 </p>
               </div>
               <div className="grid w-full max-w-2xl gap-2 sm:grid-cols-2">
@@ -933,7 +933,7 @@ export default function Chat() {
                     }
                   }}
                   rows={Math.min(6, Math.max(1, draft.split('\n').length))}
-                  placeholder={aiReady ? 'Message E.D.I.T.H. — Shift+Enter for a new line' : 'Configure Gemini in Settings to chat'}
+                  placeholder={aiReady ? 'Message E.D.I.T.H. — Shift+Enter for a new line' : 'Configure Groq in Settings to chat'}
                   className="max-h-40 flex-1 resize-none bg-transparent px-1 py-1.5 text-[13.5px] text-ink outline-none placeholder:text-muted/45"
                   aria-label="Message input"
                 />

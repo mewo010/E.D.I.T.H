@@ -1,6 +1,6 @@
 /**
  * E.D.I.T.H. server entry point.
- * Express API + SQLite + Gemini, serving the built React client in production
+ * Express API + SQLite + Groq, serving the built React client in production
  * and mounting Vite's dev middleware in development.
  *
  * In the packaged desktop app this file is bundled into a `pkg` executable

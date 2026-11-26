@@ -1,7 +1,7 @@
 /**
  * Tool architecture.
  *
- * Every tool declares a unique id, description, JSON schema for Gemini,
+ * Every tool declares a unique id, description, JSON schema for the model,
  * a zod validator, an execution function, a confirmation requirement and an
  * availability check. The backend validates every argument; the model can
  * never execute arbitrary commands.
@@ -369,15 +369,17 @@ export function availableTools(ctx: ToolContext = { userId: LOCAL_USER_ID }): To
   return TOOLS.filter((t) => t.available(ctx));
 }
 
-/** Gemini functionDeclarations for the currently available tools. */
-export function functionDeclarations(ctx: ToolContext = { userId: LOCAL_USER_ID }, enabled = true) {
+/** OpenAI/Groq `tools` array for the currently available tools. */
+export function openAiToolDefinitions(ctx: ToolContext = { userId: LOCAL_USER_ID }, enabled = true) {
   if (!enabled) return [];
   return availableTools(ctx).map((t) => ({
-    name: t.name,
-    description: t.description,
-    // Gemini rejects object schemas without properties, so omit parameters
-    // entirely for no-argument tools.
-    ...(Object.keys(t.parameters.properties).length ? { parameters: t.parameters } : {}),
+    type: 'function' as const,
+    function: {
+      name: t.name,
+      description: t.description,
+      // No-argument tools omit `parameters`; all providers accept that.
+      ...(Object.keys(t.parameters.properties).length ? { parameters: t.parameters } : {}),
+    },
   }));
 }
 

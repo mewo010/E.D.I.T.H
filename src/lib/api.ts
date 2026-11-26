@@ -63,7 +63,7 @@ const del = (): RequestInit => ({ method: 'DELETE' });
 export interface SettingsPayload {
   prefs: CollectPrefs;
   ai: AiStatus;
-  credentials: Record<'gemini' | 'tavily' | 'brave', { configured: boolean; source: string; hint: string }>;
+  credentials: Record<'groq' | 'tavily' | 'brave', { configured: boolean; source: string; hint: string }>;
   searchProvider: string | null;
   models: string[];
   defaultModel: string;
@@ -76,7 +76,7 @@ export const api = {
 
   getSettings: () => request<SettingsPayload>('/settings'),
   saveSettings: (body: Partial<CollectPrefs>) => request<{ prefs: CollectPrefs }>('/settings', put(body)),
-  setCredential: (provider: 'gemini' | 'tavily' | 'brave', key: string) =>
+  setCredential: (provider: 'groq' | 'tavily' | 'brave', key: string) =>
     request<{ ok: boolean; test?: { ok: boolean; message: string; latencyMs: number; models?: string[] } }>(
       '/settings/credentials',
       json({ provider, key }),

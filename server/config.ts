@@ -105,37 +105,37 @@ export function unseal(secret: SealedSecret): string {
 export function redact(text: string): string {
   return text
     .replace(/(AIza[0-9A-Za-z_-]{10,})/g, 'AIza•••redacted')
+    .replace(/(gsk_[A-Za-z0-9]{10,})/g, 'gsk_•••redacted')
     .replace(/(sk-[A-Za-z0-9_-]{10,})/g, 'sk-•••redacted')
     .replace(/(tvly-[A-Za-z0-9_-]{6,})/g, 'tvly-•••redacted')
     .replace(/(key=)[^&\s]+/gi, '$1•••redacted');
 }
 
-// ── Gemini model configuration ────────────────────────────────────────────
+// ── Groq model configuration ──────────────────────────────────────────────
 // Single source of truth. The Settings UI reads this list from /api/settings,
-// GEMINI_MODEL overrides the default without a rebuild, and the REST client
-// uses whatever the user saved (normalised to a bare model id).
+// GROQ_MODEL overrides the default without a rebuild, and the REST client uses
+// whatever the user saved. Every Groq chat model supports tool calling; the
+// refresh button in Settings lists the models a key can actually access.
 //
-// Verified against https://ai.google.dev/gemini-api/docs/models (November 2026):
-// `gemini-3.8-flash` is the current stable Flash model, supports
-// streamGenerateContent, function calling and thinking (low/medium/high).
-// Gemini 2.x models are either shut down (2.0) or access-restricted (2.5).
-export const DEFAULT_MODEL = normalizeModel(process.env.GEMINI_MODEL || 'gemini-3.8-flash');
+// See https://console.groq.com/docs/models. `openai/gpt-oss-120b` is the
+// default: 131k context, 65k completion budget, fast and strong at tool use.
+export const DEFAULT_MODEL = normalizeModel(process.env.GROQ_MODEL || 'openai/gpt-oss-120b');
 
-export const GEMINI_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-4-argon',
+export const GROQ_MODELS = [
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'moonshotai/kimi-k2-instruct',
 ] as const;
 
-/** Accept `models/gemini-x` and stray whitespace; never an empty model. */
+/** Two-segment model ids such as `openai/gpt-oss-120b` are valid here. */
 export function normalizeModel(model: string | null | undefined): string {
-  const cleaned = String(model ?? '').trim().replace(/^models\//, '');
-  return cleaned || 'gemini-3.8-flash';
+  const cleaned = String(model ?? '').trim();
+  return cleaned || 'openai/gpt-oss-120b';
 }
 
-export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const GROQ_BASE = process.env.GROQ_BASE || 'https://api.groq.com/openai/v1';
 
 /** Errors that are worth another attempt; everything else is permanent. */
 export const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);

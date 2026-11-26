@@ -85,7 +85,7 @@ export default function Developer() {
       return;
     }
     if (!aiReady) {
-      toast('Gemini is not configured. Add a key in Settings → AI.', 'error');
+      toast('Groq is not configured. Add a key in Settings → AI.', 'error');
       navigate('/settings?section=ai');
       return;
     }
@@ -379,7 +379,7 @@ export default function Developer() {
                 </p>
                 {!aiReady && (
                   <button type="button" className="btn-ghost mt-1 py-1.5 text-[11.5px]" onClick={() => navigate('/settings?section=ai')}>
-                    <Settings2 size={13} /> Configure Gemini
+                    <Settings2 size={13} /> Configure Groq
                   </button>
                 )}
               </div>

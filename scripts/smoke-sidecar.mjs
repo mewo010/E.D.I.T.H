@@ -162,7 +162,7 @@ const child = spawn(exe, [], {
     EDITH_DATA_DIR: dataDir,
     // Keep the run hermetic: no inherited parent watchdog or user data dir.
     EDITH_PARENT_PID: '',
-    GEMINI_API_KEY: '',
+    GROQ_API_KEY: '',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,

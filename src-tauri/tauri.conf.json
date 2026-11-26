@@ -46,7 +46,7 @@
       "icons/icon.ico"
     ],
     "shortDescription": "Personal AI operating system",
-    "longDescription": "E.D.I.T.H. is a local-first personal AI assistant: conversational intelligence, voice, persistent memory, productivity tools and a developer workspace, powered by Google Gemini. The installer bundles its own server — no Node.js or source checkout required.",
+    "longDescription": "E.D.I.T.H. is a local-first personal AI assistant: conversational intelligence, voice, persistent memory, productivity tools and a developer workspace, powered by Groq. The installer bundles its own server — no Node.js or source checkout required.",
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

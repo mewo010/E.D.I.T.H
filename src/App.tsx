@@ -1,7 +1,9 @@
-import { lazy, Suspense, useEffect, useRef } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Shell } from './components/Shell';
 import { AICore } from './components/AICore';
+import { Splash } from './components/Splash';
+import { Onboarding } from './components/Onboarding';
 import { useApp } from './context/AppContext';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -48,7 +50,13 @@ function StartupRedirect() {
 }
 
 export default function App() {
-  const { loading, bootError } = useApp();
+  const { loading, bootError, prefs } = useApp();
+  const [splashDone, setSplashDone] = useState(false);
+  const finishSplash = useCallback(() => setSplashDone(true), []);
+
+  // The boot animation always plays first; the app waits for both the splash
+  // and the initial status/settings fetch before showing anything else.
+  if (!splashDone) return <Splash onDone={finishSplash} />;
 
   if (loading) return <LoadingScreen />;
 
@@ -68,6 +76,9 @@ export default function App() {
       </div>
     );
   }
+
+  // First run: guided setup for name, API key and preferences.
+  if (prefs && !prefs.general.onboarded) return <Onboarding />;
 
   return (
     <Shell>

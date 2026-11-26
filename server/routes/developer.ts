@@ -6,8 +6,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getPrefs, resolveApiKey, recordAiError, recordAiSuccess } from '../settings.js';
 import { buildDeveloperInstruction } from '../ai/prompt.js';
-import { GeminiError, runGemini } from '../ai/gemini.js';
-import { historyToContents } from './chat.js';
+import { GroqError, runGroq } from '../ai/groq.js';
 import * as repo from '../repo.js';
 import { activity } from '../security.js';
 
@@ -34,9 +33,9 @@ developerRouter.post('/developer/stream', async (req, res) => {
     res.status(400).json({ error: 'Provide a prompt (and code where relevant).' });
     return;
   }
-  const apiKey = resolveApiKey('gemini_api_key', req.userId as string);
+  const apiKey = resolveApiKey('groq_api_key', req.userId as string);
   if (!apiKey) {
-    res.status(400).json({ error: 'Gemini is not configured. Add your API key in Settings → AI.' });
+    res.status(400).json({ error: 'Groq is not configured. Add your API key in Settings → AI.' });
     return;
   }
   const prefs = getPrefs(req.userId as string);
@@ -65,11 +64,11 @@ developerRouter.post('/developer/stream', async (req, res) => {
 
   let text = '';
   try {
-    const result = await runGemini({
+    const result = await runGroq({
       apiKey,
       model: prefs.ai.model,
       prefs: prefs.ai,
-      contents: [{ role: 'user', parts: [{ text: userText }] }],
+      messages: [{ role: 'user', content: userText }],
       systemInstruction: buildDeveloperInstruction(prefs, language),
       userId: req.userId as string,
       signal: controller.signal,
@@ -94,13 +93,12 @@ developerRouter.post('/developer/stream', async (req, res) => {
     res.write(`data: ${JSON.stringify({ t: 'done', text })}\n\n`);
     res.end();
   } catch (error) {
-    const message = error instanceof GeminiError ? error.message : `Unexpected error: ${(error as Error).message}`;
+    const message = error instanceof GroqError ? error.message : `Unexpected error: ${(error as Error).message}`;
     recordAiError(message, req.userId as string);
     res.write(`data: ${JSON.stringify({ t: 'error', code: 'ai', message })}\n\n`);
     res.end();
   }
 });
 
-// Keep the import of historyToContents meaningful for future multi-turn dev sessions.
-void historyToContents;
+// Repository access is kept for future multi-turn developer sessions.
 void repo;

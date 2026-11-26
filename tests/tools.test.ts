@@ -5,7 +5,7 @@ import path from 'node:path';
 
 process.env.DATABASE_PATH = path.join(os.tmpdir(), `edith-tools-${process.pid}.db`);
 
-const { executeTool, functionDeclarations, toolCatalogue, getTool } = await import('../server/ai/tools.js');
+const { executeTool, openAiToolDefinitions, toolCatalogue, getTool } = await import('../server/ai/tools.js');
 
 test('calculator tool executes with validated args', async () => {
   const result = await executeTool('calculator', { expression: '(1200 * 0.18) / 3' });
@@ -46,13 +46,14 @@ test('memory tool is gated behind confirmation', () => {
   assert.equal(catalogue.find((t) => t.id === 'save_memory')?.requiresConfirmation, true);
 });
 
-test('declarations omit parameters for argument-less tools and hide unconfigured ones', async () => {
-  const withoutSearchKey = functionDeclarations();
-  assert.equal(withoutSearchKey.some((d) => d.name === 'web_search'), false);
-  const statusDeclaration = withoutSearchKey.find((d) => d.name === 'app_status');
+test('tool definitions use the OpenAI function shape and hide unconfigured tools', () => {
+  const withoutSearchKey = openAiToolDefinitions();
+  assert.equal(withoutSearchKey.some((d) => d.function.name === 'web_search'), false);
+  const statusDeclaration = withoutSearchKey.find((d) => d.function.name === 'app_status');
   assert.ok(statusDeclaration);
-  assert.equal('parameters' in statusDeclaration, false);
-  assert.ok(withoutSearchKey.some((d) => d.name === 'calculator'));
+  assert.equal('parameters' in statusDeclaration.function, false);
+  assert.ok(withoutSearchKey.every((d) => d.type === 'function'));
+  assert.ok(withoutSearchKey.some((d) => d.function.name === 'calculator'));
 });
 
 test('datetime tool honours timezones and rejects invalid ones', async () => {

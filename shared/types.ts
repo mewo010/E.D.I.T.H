@@ -114,7 +114,7 @@ export interface SessionInfo {
 export interface AiStatus {
   configured: boolean;
   model: string;
-  provider: 'gemini';
+  provider: 'groq';
   lastSuccessAt: string | null;
   lastError: string | null;
   keySource: 'settings' | 'environment' | 'none';
@@ -136,6 +136,8 @@ export interface GeneralPrefs {
   reducedMotion: boolean;
   startupPage: 'dashboard' | 'chat';
   language: string;
+  /** Cleared for first-run onboarding; the wizard sets it to true. */
+  onboarded: boolean;
 }
 
 export interface AiPrefs {
@@ -145,7 +147,6 @@ export interface AiPrefs {
   topP: number;
   systemPersona: string;
   enableTools: boolean;
-  thinkingBudget: number | null;
 }
 
 export interface MemoryPrefs {
@@ -162,7 +163,7 @@ export interface CollectPrefs {
 }
 
 export interface IntegrationState {
-  provider: 'gemini' | 'tavily' | 'brave';
+  provider: 'groq' | 'tavily' | 'brave';
   name: string;
   configured: boolean;
   status: 'connected' | 'not_configured' | 'error';

@@ -37,10 +37,10 @@ const SECTIONS = [
 type SectionId = (typeof SECTIONS)[number]['id'];
 
 // Fallback only; the server is the source of truth for available models.
-const MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-argon'];
+const MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
 
 const PROVIDER_META = {
-  gemini: { name: 'Google Gemini', description: 'Primary reasoning engine. Required for chat, voice replies and tool use.' },
+  groq: { name: 'Groq', description: 'Primary reasoning engine. Required for chat, voice replies and tool use.' },
   tavily: { name: 'Tavily Search', description: 'Live web research. Preferred provider when configured.' },
   brave: { name: 'Brave Search', description: 'Alternative live web research provider.' },
 } as const;
@@ -57,7 +57,7 @@ export default function Settings() {
   const [memory, setMemory] = useState<MemoryPrefs | null>(null);
   const [savedSection, setSavedSection] = useState<string | null>(null);
 
-  const [keys, setKeys] = useState<Record<'gemini' | 'tavily' | 'brave', string>>({ gemini: '', tavily: '', brave: '' });
+  const [keys, setKeys] = useState<Record<'groq' | 'tavily' | 'brave', string>>({ groq: '', tavily: '', brave: '' });
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string; latencyMs: number } | null>(null);
@@ -114,7 +114,7 @@ export default function Settings() {
     flash('memory');
   };
 
-  const saveKey = async (provider: 'gemini' | 'tavily' | 'brave') => {
+  const saveKey = async (provider: 'groq' | 'tavily' | 'brave') => {
     const key = keys[provider].trim();
     if (key.length < 8) {
       toast('Enter a valid API key before saving.', 'error');
@@ -127,7 +127,7 @@ export default function Settings() {
       await Promise.all([refreshSettings(), refreshStatus()]);
       if (result.test) {
         setTestResult({ ok: result.test.ok, message: result.test.message, latencyMs: result.test.latencyMs });
-        if (result.test.ok) toast('Gemini key saved and verified', 'success');
+        if (result.test.ok) toast('Groq key saved and verified', 'success');
         else toast(`Key saved, but verification failed: ${result.test.message}`, 'error');
       } else {
         toast(`${PROVIDER_META[provider].name} key saved (encrypted)`, 'success');
@@ -139,7 +139,7 @@ export default function Settings() {
     }
   };
 
-  const removeKey = async (provider: 'gemini' | 'tavily' | 'brave') => {
+  const removeKey = async (provider: 'groq' | 'tavily' | 'brave') => {
     try {
       await api.deleteCredential(provider);
       await Promise.all([refreshSettings(), refreshStatus()]);
@@ -188,7 +188,7 @@ export default function Settings() {
     }
   };
 
-  const geminiInfo = settings?.credentials.gemini;
+  const groqInfo = settings?.credentials.groq;
 
   return (
     <div className="mx-auto max-w-6xl p-4 sm:p-5">
@@ -282,23 +282,23 @@ export default function Settings() {
           {/* ── AI ── */}
           {section === 'ai' && ai && (
             <>
-              <Panel title="Gemini Connection" action={<SavedFlash show={savedSection === 'ai'} />}>
+              <Panel title="Groq Connection" action={<SavedFlash show={savedSection === 'ai'} />}>
                 <div className="space-y-3 p-4">
                   <div className="flex flex-wrap items-center gap-3 rounded-lg border border-cyan/10 bg-cyan/[0.03] px-3 py-2.5">
-                    <StatusDot tone={geminiInfo?.configured ? 'ok' : 'warn'} pulse={!!geminiInfo?.configured} />
+                    <StatusDot tone={groqInfo?.configured ? 'ok' : 'warn'} pulse={!!groqInfo?.configured} />
                     <div className="min-w-0 flex-1">
                       <p className="text-[12.5px] text-ink">
-                        {geminiInfo?.configured ? 'API key configured' : 'No API key configured'}
-                        {geminiInfo?.configured && (
-                          <span className="ml-2 font-mono text-[10px] text-muted">{geminiInfo.hint} · {geminiInfo.source}</span>
+                        {groqInfo?.configured ? 'API key configured' : 'No API key configured'}
+                        {groqInfo?.configured && (
+                          <span className="ml-2 font-mono text-[10px] text-muted">{groqInfo.hint} · {groqInfo.source}</span>
                         )}
                       </p>
                       <p className="mt-0.5 text-[10.5px] text-muted/70">
                         Last success: {status?.ai.lastSuccessAt ? formatDateTime(status.ai.lastSuccessAt) : 'never'}
                       </p>
                     </div>
-                    <Chip tone={status?.ai.lastError ? 'neg' : geminiInfo?.configured ? 'pos' : 'muted'}>
-                      {status?.ai.lastError ? 'error' : geminiInfo?.configured ? 'ready' : 'inactive'}
+                    <Chip tone={status?.ai.lastError ? 'neg' : groqInfo?.configured ? 'pos' : 'muted'}>
+                      {status?.ai.lastError ? 'error' : groqInfo?.configured ? 'ready' : 'inactive'}
                     </Chip>
                   </div>
 
@@ -309,34 +309,37 @@ export default function Settings() {
                   )}
 
                   <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto] sm:items-end">
-                    <Field label="Gemini API key" hint="Encrypted with AES-256-GCM on the server. Never sent to the browser or written to logs.">
+                    <Field
+                      label="Groq API key"
+                      hint="Create one at console.groq.com/keys. Encrypted with AES-256-GCM on the server; never sent to the browser or written to logs."
+                    >
                       <input
                         type="password"
                         autoComplete="off"
                         spellCheck={false}
-                        value={keys.gemini}
-                        onChange={(event) => setKeys({ ...keys, gemini: event.target.value })}
-                        placeholder="AIza…"
+                        value={keys.groq}
+                        onChange={(event) => setKeys({ ...keys, groq: event.target.value })}
+                        placeholder="gsk_…"
                         className="field font-mono"
                       />
                     </Field>
                     <button
                       type="button"
                       className="btn-primary h-[38px]"
-                      onClick={() => void saveKey('gemini')}
-                      disabled={savingKey === 'gemini' || !keys.gemini.trim()}
+                      onClick={() => void saveKey('groq')}
+                      disabled={savingKey === 'groq' || !keys.groq.trim()}
                     >
-                      {savingKey === 'gemini' ? <Spinner className="h-4 w-4" /> : <KeyRound size={14} />} Save & verify
+                      {savingKey === 'groq' ? <Spinner className="h-4 w-4" /> : <KeyRound size={14} />} Save & verify
                     </button>
-                    <button type="button" className="btn-ghost h-[38px]" onClick={() => void testConnection()} disabled={testing || !geminiInfo?.configured}>
+                    <button type="button" className="btn-ghost h-[38px]" onClick={() => void testConnection()} disabled={testing || !groqInfo?.configured}>
                       {testing ? <Spinner className="h-4 w-4" /> : <RefreshCw size={14} />} Test
                     </button>
                   </div>
 
-                  {geminiInfo?.configured && (
+                  {groqInfo?.configured && (
                     <button
                       type="button"
-                      onClick={() => void removeKey('gemini')}
+                      onClick={() => void removeKey('groq')}
                       className="inline-flex items-center gap-1 text-[11px] text-muted transition hover:text-neg"
                     >
                       <Trash2 size={11} /> Remove stored key
@@ -378,7 +381,7 @@ export default function Settings() {
                         type="button"
                         className="btn-ghost px-2"
                         onClick={() => void fetchModels()}
-                        disabled={loadingModels || !geminiInfo?.configured}
+                        disabled={loadingModels || !groqInfo?.configured}
                         aria-label="Fetch available models"
                         title="Fetch models available to this key"
                       >
@@ -417,23 +420,6 @@ export default function Settings() {
                       value={ai.topP}
                       onChange={(event) => setAi({ ...ai, topP: Number(event.target.value) })}
                       className="w-full accent-cyan"
-                    />
-                  </Field>
-                  <Field
-                    label="Thinking budget"
-                    hint="Leave empty for the model default. 0 disables thinking on models that support it."
-                  >
-                    <input
-                      type="number"
-                      min={0}
-                      max={24576}
-                      step={128}
-                      value={ai.thinkingBudget ?? ''}
-                      onChange={(event) =>
-                        setAi({ ...ai, thinkingBudget: event.target.value === '' ? null : Number(event.target.value) })
-                      }
-                      className="field"
-                      placeholder="model default"
                     />
                   </Field>
                   <div className="sm:col-span-2">
@@ -669,7 +655,7 @@ export default function Settings() {
                           </button>
                         )}
                       </div>
-                      {provider !== 'gemini' && (
+                      {provider !== 'groq' && (
                         <p className="flex items-center gap-1 text-[10px] text-muted/60">
                           <Globe size={10} /> Tavily is preferred when both search providers are configured.
                         </p>
@@ -679,7 +665,7 @@ export default function Settings() {
                 );
               })}
               <p className="px-1 text-[10.5px] leading-relaxed text-muted/60">
-                All providers are optional except Gemini. Keys are encrypted before storage and never included in client
+                All providers are optional except Groq. Keys are encrypted before storage and never included in client
                 responses. When no search provider is configured, live research reports itself unavailable instead of
                 inventing results.
               </p>
@@ -694,7 +680,7 @@ export default function Settings() {
                   {[
                     { icon: <KeyRound size={13} />, title: 'Credentials', text: 'API keys are encrypted with AES-256-GCM using a server-side master key and are never returned to the client.' },
                     { icon: <ShieldCheck size={13} />, title: 'Sessions', text: 'Opaque session tokens live in an httpOnly, SameSite cookie; only a SHA-256 hash is stored in SQLite.' },
-                    { icon: <Database size={13} />, title: 'Storage', text: 'All data stays in a local SQLite file. Nothing is uploaded except the prompts you send to Gemini.' },
+                    { icon: <Database size={13} />, title: 'Storage', text: 'All data stays in a local SQLite file. Nothing is uploaded except the prompts you send to Groq.' },
                     { icon: <Sliders size={13} />, title: 'Hardening', text: 'Per-session rate limits, strict input validation, same-origin checks on mutations and redacted error messages.' },
                     { icon: <AlertTriangle size={13} />, title: 'Tool safety', text: 'Tools are allow-listed with validated schemas. Actions that store data require your approval first.' },
                     { icon: <Globe size={13} />, title: 'Untrusted content', text: 'Web results are treated as data. Retrieved content cannot override system instructions.' },

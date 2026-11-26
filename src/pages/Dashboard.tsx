@@ -156,7 +156,7 @@ export default function Dashboard() {
     const text = input.trim();
     if (!text) return;
     if (!aiReady) {
-      toast('Gemini is not configured yet. Add an API key in Settings → AI.', 'error');
+      toast('Groq is not configured yet. Add an API key in Settings → AI.', 'error');
       navigate('/settings?section=ai');
       return;
     }
@@ -221,7 +221,7 @@ export default function Dashboard() {
               {
                 icon: <Sparkles size={12} />,
                 label: 'AI engine',
-                value: aiReady ? status?.ai.model ?? 'Gemini' : 'not configured',
+                value: aiReady ? status?.ai.model ?? 'Groq' : 'not configured',
                 tone: aiReady ? ('ok' as const) : ('warn' as const),
               },
               {
@@ -366,7 +366,7 @@ export default function Dashboard() {
           <p className="mt-1 max-w-md text-[12px] leading-relaxed text-muted">
             {aiReady
               ? 'Ask anything, issue a command, or speak. Tools are available for tasks, notes, memory and research.'
-              : 'Core intelligence is offline. Connect a Gemini API key to bring the assistant online.'}
+              : 'Core intelligence is offline. Connect a Groq API key to bring the assistant online.'}
           </p>
         </div>
 
@@ -394,7 +394,7 @@ export default function Dashboard() {
                 <Settings2 size={13} /> Setup required
               </p>
               <p className="mt-1 text-[12px] leading-relaxed text-muted">
-                Add your Google Gemini API key in Settings → AI. The key is encrypted on the server and never reaches
+                Add your Groq API key in Settings → AI. The key is encrypted on the server and never reaches
                 the browser.
               </p>
               <button type="button" className="btn-ghost mt-2 py-1 text-[11.5px]" onClick={() => navigate('/settings?section=ai')}>
@@ -434,7 +434,7 @@ export default function Dashboard() {
                   }
                 }}
                 rows={1}
-                placeholder={aiReady ? 'Issue a command or ask a question…' : 'Configure Gemini to begin'}
+                placeholder={aiReady ? 'Issue a command or ask a question…' : 'Configure Groq to begin'}
                 aria-label="Command input"
                 className="max-h-32 min-h-10 flex-1 resize-none bg-transparent px-1 py-2 text-[13.5px] text-ink outline-none placeholder:text-muted/50"
               />

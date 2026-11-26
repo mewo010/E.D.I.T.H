@@ -8,7 +8,7 @@ import type { Request, Response } from 'express';
 import * as repo from '../repo.js';
 import { getPrefs, resolveApiKey, recordAiError, recordAiSuccess, looksLikeSecret } from '../settings.js';
 import { buildSystemInstruction } from '../ai/prompt.js';
-import { GeminiError, runGemini, type GeminiContent } from '../ai/gemini.js';
+import { GroqError, runGroq, type GroqMessage } from '../ai/groq.js';
 import { activity } from '../security.js';
 import { redact } from '../config.js';
 import type { Message } from '../../shared/types.js';
@@ -26,21 +26,15 @@ function send(res: Response, payload: Record<string, unknown>): void {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
-/** Convert stored messages into alternating Gemini turns. */
-export function historyToContents(messages: Message[]): GeminiContent[] {
-  const contents: GeminiContent[] = [];
+/** Convert stored messages into OpenAI-style chat turns. */
+export function historyToMessages(messages: Message[]): GroqMessage[] {
+  const out: GroqMessage[] = [];
   for (const msg of messages) {
     const text = msg.content.trim();
     if (!text || (msg.role !== 'user' && msg.role !== 'assistant')) continue;
-    const role: 'user' | 'model' = msg.role === 'user' ? 'user' : 'model';
-    const last = contents[contents.length - 1];
-    if (last && last.role === role) {
-      last.parts[0].text = `${last.parts[0].text}\n\n${text}`;
-    } else {
-      contents.push({ role, parts: [{ text }] });
-    }
+    out.push({ role: msg.role, content: text });
   }
-  return contents;
+  return out;
 }
 
 function titleFrom(text: string): string {
@@ -65,10 +59,10 @@ async function handleStream(req: Request, res: Response, mode: 'send' | 'regener
   }
   const body = parsed.data;
 
-  const apiKey = resolveApiKey('gemini_api_key', userId);
+  const apiKey = resolveApiKey('groq_api_key', userId);
   if (!apiKey) {
     res.status(400).json({
-      error: 'Gemini is not configured. Add your API key in Settings → AI.',
+      error: 'Groq is not configured. Add your API key in Settings → AI.',
       code: 'ai_not_configured',
     });
     return;
@@ -139,23 +133,23 @@ async function handleStream(req: Request, res: Response, mode: 'send' | 'regener
   const controller = new AbortController();
   // `req` emits 'close' as soon as its body has been read (Node 16+), which is
   // immediately here because express.json() already consumed it — listening
-  // there aborted every generation before Gemini was even called. A response
+  // there aborted every generation before the model was even called. A response
   // 'close' only means the client went away when it has not completed.
   res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
   const history = repo.conversationMessagesForContext(conversationId, 24);
-  const contents = historyToContents(history);
+  const messages = historyToMessages(history);
   const systemInstruction = buildSystemInstruction(prefs, { voiceMode: body.voiceMode });
   let assistantText = '';
 
   try {
-    const result = await runGemini({
+    const result = await runGroq({
       apiKey,
       model: prefs.ai.model,
       prefs: prefs.ai,
-      contents,
+      messages,
       systemInstruction,
       userId,
       signal: controller.signal,
@@ -207,7 +201,7 @@ async function handleStream(req: Request, res: Response, mode: 'send' | 'regener
       send(res, {
         t: 'error',
         code: 'empty_response',
-        message: 'Gemini returned no text. The request may have been blocked; try rephrasing.',
+        message: 'Groq returned no text. The request may have been filtered; try rephrasing.',
       });
       res.end();
       return;
@@ -229,8 +223,8 @@ async function handleStream(req: Request, res: Response, mode: 'send' | 'regener
     send(res, { t: 'done', message: saved, usage: result.usage });
     res.end();
   } catch (error) {
-    const isGemini = error instanceof GeminiError;
-    const message = isGemini ? error.message : `Unexpected error: ${redact((error as Error).message)}`;
+    const isGroq = error instanceof GroqError;
+    const message = isGroq ? error.message : `Unexpected error: ${redact((error as Error).message)}`;
     recordAiError(message, userId);
     activity('error', `Chat error: ${message.slice(0, 160)}`);
     if (assistantText.trim() && !truncated) {
@@ -246,7 +240,7 @@ async function handleStream(req: Request, res: Response, mode: 'send' | 'regener
     }
     send(res, {
       t: 'error',
-      code: isGemini ? error.code : 'internal',
+      code: isGroq ? error.code : 'internal',
       message,
     });
     res.end();

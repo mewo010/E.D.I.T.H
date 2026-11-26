@@ -16,17 +16,17 @@ import {
   savePrefs,
   setCredential,
 } from '../settings.js';
-import { listGeminiModels, testGeminiConnection } from '../ai/gemini.js';
+import { listGroqModels, testGroqConnection } from '../ai/groq.js';
 import { activeSearchProvider, webSearch } from '../ai/websearch.js';
 import { executeTool, toolCatalogue } from '../ai/tools.js';
 import { activity, listSessions } from '../security.js';
-import { APP_VERSION, DEFAULT_MODEL, GEMINI_MODELS, IS_PROD } from '../config.js';
+import { APP_VERSION, DEFAULT_MODEL, GROQ_MODELS, IS_PROD } from '../config.js';
 import type { IntegrationState, SystemStatus } from '../../shared/types.js';
 
 export const systemRouter = Router();
 
 const PROVIDERS = {
-  gemini: 'gemini_api_key',
+  groq: 'groq_api_key',
   tavily: 'tavily_api_key',
   brave: 'brave_search_api_key',
 } as const;
@@ -101,7 +101,7 @@ function integrations(): IntegrationState[] {
     };
   };
   return [
-    build('gemini', 'Google Gemini', 'Primary intelligence engine.'),
+    build('groq', 'Groq', 'Primary intelligence engine.'),
     build('tavily', 'Tavily Search', 'Live web research provider.'),
     build('brave', 'Brave Search', 'Live web research provider (fallback).'),
   ];
@@ -135,6 +135,7 @@ const generalSchema = z.object({
   reducedMotion: z.boolean(),
   startupPage: z.enum(['dashboard', 'chat']),
   language: z.string().max(10),
+  onboarded: z.boolean(),
 });
 const aiSchema = z.object({
   model: z.string().min(1).max(120),
@@ -143,7 +144,6 @@ const aiSchema = z.object({
   topP: z.number().min(0).max(1),
   systemPersona: z.string().min(1).max(1200),
   enableTools: z.boolean(),
-  thinkingBudget: z.number().int().min(0).max(24576).nullable(),
 });
 const voiceSchema = z.object({
   autoSpeak: z.boolean(),
@@ -164,12 +164,12 @@ systemRouter.get('/settings', (req, res) => {
     prefs: getPrefs(userId),
     ai: getAiStatus(userId),
     credentials: {
-      gemini: credentialInfo(PROVIDERS.gemini, userId),
+      groq: credentialInfo(PROVIDERS.groq, userId),
       tavily: credentialInfo(PROVIDERS.tavily, userId),
       brave: credentialInfo(PROVIDERS.brave, userId),
     },
     searchProvider: activeSearchProvider(),
-    models: [...GEMINI_MODELS],
+    models: [...GROQ_MODELS],
     defaultModel: DEFAULT_MODEL,
     environment: { production: IS_PROD, version: APP_VERSION },
   });
@@ -193,7 +193,7 @@ systemRouter.put('/settings', (req, res) => {
 
 systemRouter.post('/settings/credentials', async (req, res) => {
   const schema = z.object({
-    provider: z.enum(['gemini', 'tavily', 'brave']),
+    provider: z.enum(['groq', 'tavily', 'brave']),
     key: z.string().min(8).max(500),
   });
   const parsed = schema.safeParse(req.body ?? {});
@@ -209,15 +209,15 @@ systemRouter.post('/settings/credentials', async (req, res) => {
   setCredential(PROVIDERS[parsed.data.provider], key, req.userId as string);
   activity('security', `Stored ${parsed.data.provider} credential (encrypted)`);
 
-  if (parsed.data.provider === 'gemini') {
+  if (parsed.data.provider === 'groq') {
     const prefs = getPrefs();
-    const test = await testGeminiConnection(key, prefs.ai.model);
+    const test = await testGroqConnection(key, prefs.ai.model);
     if (test.ok) {
       recordAiSuccess();
-      recordIntegration('gemini', 'connected', test.message);
+      recordIntegration('groq', 'connected', test.message);
     } else {
       recordAiError(test.message);
-      recordIntegration('gemini', 'error', test.message);
+      recordIntegration('groq', 'error', test.message);
     }
     res.json({ ok: true, saved: true, test });
     return;
@@ -239,31 +239,31 @@ systemRouter.delete('/settings/credentials/:provider', (req, res) => {
 });
 
 systemRouter.post('/settings/test-connection', async (req, res) => {
-  const key = resolveApiKey('gemini_api_key', req.userId as string);
+  const key = resolveApiKey('groq_api_key', req.userId as string);
   if (!key) {
-    res.status(400).json({ error: 'No Gemini API key configured.', code: 'ai_not_configured' });
+    res.status(400).json({ error: 'No Groq API key configured.', code: 'ai_not_configured' });
     return;
   }
   const prefs = getPrefs(req.userId as string);
-  const test = await testGeminiConnection(key, prefs.ai.model);
+  const test = await testGroqConnection(key, prefs.ai.model);
   if (test.ok) {
     recordAiSuccess(req.userId as string);
-    recordIntegration('gemini', 'connected', test.message);
+    recordIntegration('groq', 'connected', test.message);
   } else {
     recordAiError(test.message, req.userId as string);
-    recordIntegration('gemini', 'error', test.message);
+    recordIntegration('groq', 'error', test.message);
   }
   res.json({ ...test, model: prefs.ai.model, checkedAt: new Date().toISOString() });
 });
 
 systemRouter.get('/settings/models', async (req, res) => {
-  const key = resolveApiKey('gemini_api_key', req.userId as string);
+  const key = resolveApiKey('groq_api_key', req.userId as string);
   if (!key) {
-    res.status(400).json({ error: 'No Gemini API key configured.' });
+    res.status(400).json({ error: 'No Groq API key configured.' });
     return;
   }
   try {
-    const models = await listGeminiModels(key);
+    const models = await listGroqModels(key);
     res.json({ models });
   } catch (error) {
     res.status(502).json({ error: (error as Error).message });

@@ -1,8 +1,8 @@
 # E.D.I.T.H.
 
-**Even Dead, I'm The Hero** — a cinematic, local-first personal AI operating system built around Google Gemini.
+**Even Dead, I'm The Hero** — a cinematic, local-first personal AI operating system built around Groq.
 
-E.D.I.T.H. is a working application, not a mockup: a React + TypeScript client, an Express + SQLite backend, a streaming Gemini service with function calling, browser voice I/O, persistent memory, productivity tools and a developer workspace. A Tauri desktop shell is included for Windows-first packaging.
+E.D.I.T.H. is a working application, not a mockup: a React + TypeScript client, an Express + SQLite backend, a streaming Groq service with function calling, browser voice I/O, persistent memory, productivity tools and a developer workspace. A Tauri desktop shell is included for Windows-first packaging.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -14,11 +14,11 @@ E.D.I.T.H. is a working application, not a mockup: a React + TypeScript client, 
 │  Express API (server/)                                       │
 │  sessions · rate limits · zod validation · SSE streaming      │
 │  ┌───────────────────┐  ┌──────────────────────────────────┐ │
-│  │ Gemini service    │  │ Tool registry (11 tools)         │ │
+│  │ Groq service      │  │ Tool registry (11 tools)         │ │
 │  │ streaming + tools │  │ calculator, tasks, notes, memory │ │
 │  │ approval gate     │  │ web search, status, datetime     │ │
 │  └─────────┬─────────┘  └──────────────────────────────────┘ │
-│            │ HTTPS to generativelanguage.googleapis.com       │
+│            │ HTTPS to api.groq.com/openai/v1                   │
 │  ┌─────────┴──────────────────────────────────────────────┐   │
 │  │ SQLite (WAL) — conversations, memory, tasks, notes,    │   │
 │  │ projects, reminders, settings, sessions, activity      │   │
@@ -32,13 +32,14 @@ E.D.I.T.H. is a working application, not a mockup: a React + TypeScript client, 
 | Area | Status |
 | --- | --- |
 | Cinematic dashboard with live state, AI core states, panels | ✅ real data from `/api/status` |
-| Gemini chat, streaming, persistence, regenerate, stop, copy | ✅ |
+| Boot splash animation, then a guided first-run setup | ✅ name, Groq key, optional search key, preferences |
+| Groq chat, streaming, persistence, regenerate, stop, copy | ✅ |
 | Secure API-key configuration + connection test + model discovery | ✅ encrypted at rest |
 | Voice input, spoken replies and hands-free live voice conversation | ✅ Chromium browsers |
 | Memory: create/edit/delete/search/pin/categories, prompt injection | ✅ credentials refused |
 | Tasks, reminders, notes, projects (full CRUD, persistence) | ✅ |
 | Calculator, date/time, app status, web search tools | ✅ |
-| Gemini function calling with human approval for writes | ✅ |
+| Groq tool calling with human approval for writes | ✅ |
 | Web research (Tavily / Brave), source links, no fabrication | ✅ when a key is configured |
 | Developer workspace (generate/explain/debug/review/architecture) | ✅ no code execution |
 | Settings: general, AI, voice, memory, integrations, security | ✅ persisted |
@@ -60,10 +61,10 @@ npm run dev                 # http://localhost:3000
 
 | Key | Required? | What it unlocks | Where to get it |
 | --- | --- | --- | --- |
-| `GEMINI_API_KEY` | **Yes** — chat, tools, developer mode | Everything AI | https://aistudio.google.com/apikey (free tier works) |
+| `GROQ_API_KEY` | **Yes** — chat, tools, developer mode | Everything AI | https://console.groq.com/keys (free tier works) |
 | `TAVILY_API_KEY` **or** `BRAVE_SEARCH_API_KEY` | Optional | Live web research + the `web_search` tool | https://app.tavily.com · https://api-dashboard.search.brave.com |
 
-Nothing else is needed: SQLite, sessions and encryption are local. There is no auth provider, mail service, payment provider or analytics to configure. Enter keys in **Settings → AI** / **Settings → Integrations** (encrypted at rest) or seed them in `.env`.
+Nothing else is needed: SQLite, sessions and encryption are local. There is no auth provider, mail service, payment provider or analytics to configure. The first launch walks you through entering the Groq key (plus your name and preferences); afterwards use **Settings → AI** / **Settings → Integrations** (encrypted at rest) or seed them in `.env`.
 
 Production build:
 
@@ -74,25 +75,27 @@ npm start                   # NODE_ENV=production, serves dist/ + API on :3000
 
 Other scripts: `npm run typecheck`, `npm test`, `npm run icon` (regenerate the app icon).
 
-### Connecting Gemini (required for AI)
+### Connecting Groq (required for AI)
 
-1. Open **Settings → AI Engine**.
-2. Paste a Google AI Studio API key and press **Save & verify**. The key is encrypted with AES-256-GCM before it touches the database and is never returned to the browser, written to logs, or embedded in the bundle.
-3. Pick a model. `gemini-3.8-flash` is the default (current stable Flash model, supports streaming, function calling and thinking). The model list comes from the server, and the refresh icon next to the field lists the models your key can actually access.
+E.D.I.T.H. talks to Groq's OpenAI-compatible API (`https://api.groq.com/openai/v1`), so replies stream fast and tool calling works out of the box.
+
+1. Create a key at <https://console.groq.com/keys>. The first-run screen asks for it; you can also use **Settings → AI Engine**.
+2. Paste the key (starts with `gsk_`) and press **Save & verify**. The key is encrypted with AES-256-GCM before it touches the database and is never returned to the browser, written to logs, or embedded in the bundle.
+3. Pick a model. `openai/gpt-oss-120b` is the default (131k context, tool calling). The model list comes from the server, and the refresh icon next to the field lists the models your key can actually access.
 4. Press **Test** at any time. Last success time, latency and error detail are shown in the connection panel and on the dashboard.
 
 Environment alternative (useful for a fresh machine):
 
 ```ini
-GEMINI_API_KEY=your-key
-GEMINI_MODEL=gemini-3.8-flash
+GROQ_API_KEY=your-key
+GROQ_MODEL=openai/gpt-oss-120b
 ```
 
 A key stored in Settings takes precedence over the environment. Keys in `.env` are read server-side only.
 
 ### Optional live web research
 
-Add a **Tavily** or **Brave Search** key in **Settings → Integrations**. Tavily is preferred when both exist. Without either, the research panel and the `web_search` tool report themselves unavailable — E.D.I.T.H. never fabricates results or sources. Both providers are called server-side; keys are encrypted like the Gemini key.
+Add a **Tavily** or **Brave Search** key in **Settings → Integrations**. Tavily is preferred when both exist. Without either, the research panel and the `web_search` tool report themselves unavailable — E.D.I.T.H. never fabricates results or sources. Both providers are called server-side; keys are encrypted like the Groq key.
 
 ## Voice
 
@@ -203,8 +206,8 @@ Back up `data/` to preserve conversations, memory and tasks. Delete the database
 | GET | `/api/status` | Real system state: AI, counts, tools, integrations, activity |
 | GET/PUT | `/api/settings` | Preferences |
 | POST/DELETE | `/api/settings/credentials[/:provider]` | Store/remove encrypted keys |
-| POST | `/api/settings/test-connection` | Verify Gemini key + model |
-| GET | `/api/settings/models` | List accessible Gemini models |
+| POST | `/api/settings/test-connection` | Verify Groq key + model |
+| GET | `/api/settings/models` | List accessible Groq models |
 | GET | `/api/conversations` · POST · PATCH · DELETE | Conversation management |
 | GET | `/api/conversations/:id/messages` | Message history |
 | POST | `/api/chat` | SSE streaming chat (tools, approvals) |
@@ -223,7 +226,7 @@ Streams use `text/event-stream` with JSON events: `meta`, `text`, `tool_start`, 
 
 ```
 server/          Express app, migrations, repos, AI service, tools, routes
-  ai/            gemini.ts · tools.ts · calculator.ts · websearch.ts · prompt.ts
+  ai/            groq.ts · tools.ts · calculator.ts · websearch.ts · prompt.ts
   routes/        chat · conversations · memories · productivity · system · developer
 shared/types.ts  DTOs shared by client and server
 src/             React client (pages, components, hooks, context, api client)
@@ -248,8 +251,8 @@ The test suites run against temporary SQLite files and never touch `data/edith.d
 
 ## Known limitations
 
-- **No real Gemini call was executed in this build environment** (no user API key present). Streaming, retries, error mapping and function calling are implemented against the documented v1beta REST API and default to `gemini-3.8-flash`, but were verified by typecheck/tests and rejected-key paths, not by a live completion. The connection test in Settings → AI is the first thing to run with your key.
-- Temporary Gemini failures (429/500/502/503/504 and network errors) are retried up to 3 times with exponential backoff and `Retry-After` support. Permanent failures (400/401/403/404) are returned immediately. Gemini 3/4 thinking uses `thinkingLevel` (low/medium/high); the numeric budget is still sent as `thinkingBudget` to Gemini 2.x models.
+- **No real Groq completion was executed in this build environment** (no user API key present). Streaming, retries, error mapping and tool calling are implemented against the documented OpenAI-compatible API and default to `openai/gpt-oss-120b`, but were verified by typecheck/tests and rejected-key paths, not by a live completion. The connection test in Settings → AI is the first thing to run with your key.
+- Temporary Groq failures (429/500/502/503/504 and network errors) are retried up to 3 times with exponential backoff and `Retry-After` support. Permanent failures (400/401/403/404) are returned immediately, with 413 (context too large) reported as its own message.
 - Voice requires a Chromium browser, microphone permission and a secure context. Live voice depends on the browser's recognition service, which ends the session after silence; the loop restarts it up to six times in a row, then pauses.
 - Generated code is never executed; there is no sandboxed execution runtime.
 - Web research summarises provider snippets through the chat tool. Page fetching exists server-side (`fetchPageText`) but is not exposed as a separate UI action.

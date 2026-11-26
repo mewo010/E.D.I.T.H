@@ -16,6 +16,7 @@ export const DEFAULT_PREFS: CollectPrefs = {
     reducedMotion: false,
     startupPage: 'dashboard',
     language: 'en',
+    onboarded: false,
   },
   ai: {
     model: DEFAULT_MODEL,
@@ -25,7 +26,6 @@ export const DEFAULT_PREFS: CollectPrefs = {
     systemPersona:
       'Calm, precise, analytical, quietly confident. Speaks like a trusted tactical AI: direct, never theatrical, never sycophantic.',
     enableTools: true,
-    thinkingBudget: null,
   },
   voice: {
     autoSpeak: false,
@@ -45,7 +45,7 @@ const SECTIONS = ['general', 'ai', 'voice', 'memory'] as const;
 type Section = (typeof SECTIONS)[number];
 
 const ENV_KEYS: Record<string, string | undefined> = {
-  gemini_api_key: process.env.GEMINI_API_KEY,
+  groq_api_key: process.env.GROQ_API_KEY,
   tavily_api_key: process.env.TAVILY_API_KEY,
   brave_search_api_key: process.env.BRAVE_SEARCH_API_KEY,
 };
@@ -64,10 +64,10 @@ export function getPrefs(userId = LOCAL_USER_ID): CollectPrefs {
       /* ignore corrupt setting, keep defaults */
     }
   }
-  // Saved preferences from older builds may still point at a shut-down or
-  // access-restricted Gemini 2.x model. Move them to the current default so an
-  // upgrade does not start failing with "model not found".
-  if (/^gemini-(1|2)\./i.test(out.ai.model)) out.ai.model = DEFAULT_MODEL;
+  // Settings saved by an older Gemini build point at a provider this version no
+  // longer calls. Move them to the Groq default so an upgrade does not start
+  // failing with "model not found".
+  if (/^gemini/i.test(out.ai.model)) out.ai.model = DEFAULT_MODEL;
   out.ai.model = normalizeModel(out.ai.model);
   return out;
 }
@@ -167,6 +167,7 @@ export function resolveApiKey(name: string, userId = LOCAL_USER_ID): string | nu
 /** Keys that may never be written into memory or logs. */
 const SECRET_PATTERNS: RegExp[] = [
   /AIza[0-9A-Za-z_-]{20,}/,
+  /gsk_[A-Za-z0-9]{20,}/,
   /sk-[A-Za-z0-9_-]{20,}/,
   /tvly-[A-Za-z0-9_-]{10,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
@@ -177,15 +178,28 @@ export function looksLikeSecret(text: string): boolean {
   return SECRET_PATTERNS.some((pattern) => pattern.test(text));
 }
 
+/**
+ * Errors recorded by the retired Gemini client are not about the current
+ * provider, so they are cleared once instead of being shown as a live fault.
+ */
+function currentAiError(userId: string): string | null {
+  const stored = getSetting('ai.lastError', userId);
+  if (stored && /gemini/i.test(stored)) {
+    setSetting('ai.lastError', '', userId);
+    return null;
+  }
+  return stored;
+}
+
 export function getAiStatus(userId = LOCAL_USER_ID): AiStatus {
-  const info = credentialInfo('gemini_api_key', userId);
+  const info = credentialInfo('groq_api_key', userId);
   const prefs = getPrefs(userId);
   return {
     configured: info.configured,
     model: prefs.ai.model || DEFAULT_MODEL,
-    provider: 'gemini',
+    provider: 'groq',
     lastSuccessAt: getSetting('ai.lastSuccessAt', userId),
-    lastError: getSetting('ai.lastError', userId),
+    lastError: currentAiError(userId),
     keySource: info.source,
     usingEnvKey: info.source === 'environment',
   };
