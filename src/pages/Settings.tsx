@@ -36,7 +36,8 @@ const SECTIONS = [
 ] as const;
 type SectionId = (typeof SECTIONS)[number]['id'];
 
-const MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
+// Fallback only; the server is the source of truth for available models.
+const MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-argon'];
 
 const PROVIDER_META = {
   gemini: { name: 'Google Gemini', description: 'Primary reasoning engine. Required for chat, voice replies and tool use.' },
@@ -369,7 +370,7 @@ export default function Settings() {
                         onChange={(event) => setAi({ ...ai, model: event.target.value })}
                       />
                       <datalist id="model-options">
-                        {[...new Set([...MODELS, ...modelList])].map((model) => (
+                        {[...new Set([...(settings?.models ?? MODELS), ...modelList])].map((model) => (
                           <option key={model} value={model} />
                         ))}
                       </datalist>
@@ -456,7 +457,7 @@ export default function Settings() {
                   <button
                     type="button"
                     className="text-[11px] text-muted transition hover:text-cyan"
-                    onClick={() => void updatePrefs({ ai: { ...ai, model: 'gemini-2.5-flash', temperature: 0.7, topP: 0.95, maxOutputTokens: 4096 } })}
+                    onClick={() => void updatePrefs({ ai: { ...ai, model: settings?.defaultModel ?? MODELS[0], temperature: 0.7, topP: 0.95, maxOutputTokens: 4096 } })}
                   >
                     Reset generation defaults
                   </button>

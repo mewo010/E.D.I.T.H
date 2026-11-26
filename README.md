@@ -43,7 +43,7 @@ E.D.I.T.H. is a working application, not a mockup: a React + TypeScript client, 
 | Developer workspace (generate/explain/debug/review/architecture) | ✅ no code execution |
 | Settings: general, AI, voice, memory, integrations, security | ✅ persisted |
 | Sessions, rate limiting, CSP, same-origin guards, input validation | ✅ |
-| Tauri desktop configuration, icons, window config | ✅ config + icons; not compiled here |
+| Self-contained Windows desktop build (Tauri + bundled Node sidecar) | ✅ sidecar packaged + smoke-tested; installer built by CI |
 | Tests | ✅ 22 passing (`npm test`) |
 
 ## Quick start
@@ -78,14 +78,14 @@ Other scripts: `npm run typecheck`, `npm test`, `npm run icon` (regenerate the a
 
 1. Open **Settings → AI Engine**.
 2. Paste a Google AI Studio API key and press **Save & verify**. The key is encrypted with AES-256-GCM before it touches the database and is never returned to the browser, written to logs, or embedded in the bundle.
-3. Pick a model. `gemini-2.5-flash` is the default and works for free-tier keys. Use the refresh icon next to the model field to list models your key can actually access.
+3. Pick a model. `gemini-3.8-flash` is the default (current stable Flash model, supports streaming, function calling and thinking). The model list comes from the server, and the refresh icon next to the field lists the models your key can actually access.
 4. Press **Test** at any time. Last success time, latency and error detail are shown in the connection panel and on the dashboard.
 
 Environment alternative (useful for a fresh machine):
 
 ```ini
 GEMINI_API_KEY=your-key
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.8-flash
 ```
 
 A key stored in Settings takes precedence over the environment. Keys in `.env` are read server-side only.
@@ -110,17 +110,37 @@ Add a **Tavily** or **Brave Search** key in **Settings → Integrations**. Tavil
 
 ## Desktop (Windows-first, Tauri v2)
 
-`src-tauri/` contains a complete Tauri shell: `tauri.conf.json`, `Cargo.toml`, Rust entry points, capability manifest, and generated `.ico`/`.icns`/PNG icons produced from the app's own mark.
+The Windows installer is **self-contained**: it bundles the Node/Express/SQLite server as a Tauri sidecar, so the installed app runs without Node.js, npm or this repository on the user's machine.
+
+```
+server/index.ts
+  → esbuild  → dist-server/server.cjs
+  → pkg      → src-tauri/binaries/edith-server-<target-triple>[.exe]
+               (embeds Node.js, Express, better-sqlite3 and its native SQLite binary)
+  → Tauri    → NSIS .exe / .msi + resources/dist (the React client)
+```
+
+On launch the Rust shell (`src-tauri/src/lib.rs`):
+
+1. resolves `%APPDATA%\com.edith.assistant` for the database and master key (the install directory is read-only), and the bundled client under the app's resource directory;
+2. spawns the sidecar with `NODE_ENV=production`, `HOST=127.0.0.1`, `PORT=3000`, `EDITH_DATA_DIR` and `EDITH_STATIC_DIR`;
+3. waits for `GET /healthz`, then navigates the hidden window to `http://127.0.0.1:3000` and shows it;
+4. supervises the process — up to 3 automatic restarts with a delay — and appends its output to `%APPDATA%\com.edith.assistant\edith-server.log`;
+5. kills the sidecar on exit (`RunEvent::Exit` / `ExitRequested`).
+
+Failure modes are surfaced instead of hidden: if the packaged client or sidecar is missing, the server never becomes healthy, or it keeps crashing (for example because port 3000 is taken), the window opens with an error dialog naming the log file. The server binds to loopback only.
 
 ```bash
 # Prerequisites: Rust (rustup), Microsoft C++ Build Tools + WebView2 (Windows)
-npm run desktop:dev      # starts the local server, opens the desktop window
-npm run desktop:build    # produces installers in src-tauri/target/release/bundle
+npm install
+npm run desktop:dev      # dev: Vite/Express from beforeDevCommand, no sidecar spawned
+npm run desktop:build    # release: client + sidecar + installers in src-tauri/target/release/bundle
+npm run sidecar:build    # rebuild only the bundled server executable (host platform)
 ```
 
-Architecture: the desktop window loads the local E.D.I.T.H. server (`http://127.0.0.1:3000`), so the desktop app shares the same API, database, memory and settings as the browser app. Tauri's notification plugin is enabled for native notifications.
+`tauri.conf.json` declares `bundle.externalBin: ["binaries/edith-server"]` and `bundle.resources: { "../dist/": "dist/" }`. The build script chooses the Node major that installed `better-sqlite3` (so the native addon's ABI matches), names the executable for the host target triple, and pkg embeds the prebuilt SQLite binary. Because the SQLite addon is platform-specific, package on the target platform — the release workflow runs the build on `windows-latest`.
 
-**Honest limitation:** the backend is not embedded as a Tauri sidecar in this configuration. Start the server (`npm start`) before launching a packaged desktop build, or add the Node binary as a Tauri sidecar. This environment has no Rust toolchain, so the desktop binary was **not compiled or tested here** — only the configuration, Rust sources and icons are provided.
+**Status:** the packaged server executable was built and smoke-tested here (served the client and `/api`, created and migrated SQLite, generated `master.key`, shut down on SIGTERM and when its parent process disappeared), and the Rust shell passes `cargo check --target x86_64-pc-windows-msvc`. This environment is Linux with no Windows runner or MSVC linker, so the **installer itself was not compiled or launched here** — the `Release desktop app` workflow compiles it on `windows-latest`.
 
 ### Releasing installers to GitHub Releases
 
@@ -145,7 +165,7 @@ A tag push uses the tag's version (`v1.2` and `v1.2.0` both mean `1.2.0`), and *
 
 The installer needs a signing certificate to avoid Windows SmartScreen warnings. Add one (and set the Tauri `certificateThumbprint` / `signCommand`) before distributing publicly.
 
-The workflow has **not been executed here** — this environment is Linux with no Rust toolchain and no Windows runner, so the YAML, version script and Tauri config are verified only by local checks (`version:check`, typecheck, tests, `vite build`), not by a real CI run.
+The workflow has **not been executed here** — this environment is Linux with no Windows runner, so the YAML, version script and Tauri config are verified only by local checks (`cargo check --target x86_64-pc-windows-msvc`, `version:check`, typecheck, tests, `vite build`, sidecar smoke test), not by a real CI run.
 
 ## Security model
 
@@ -167,6 +187,11 @@ The workflow has **not been executed here** — this environment is Linux with n
 | `data/edith.db` | SQLite database (WAL files alongside) |
 | `data/master.key` | Auto-generated credential encryption key |
 | `.env` | Optional configuration and seed keys |
+| `%APPDATA%\com.edith.assistant\edith.db` | Database used by the **installed** desktop app |
+| `%APPDATA%\com.edith.assistant\master.key` | Credential key for the installed desktop app |
+| `%APPDATA%\com.edith.assistant\edith-server.log` | Sidecar log for troubleshooting |
+
+The installed app reads no `.env`: the Tauri shell supplies its data and client paths through environment variables, and keys are stored in Settings (encrypted in the app-data folder).
 
 Back up `data/` to preserve conversations, memory and tasks. Delete the database to reset E.D.I.T.H. completely.
 
@@ -203,7 +228,7 @@ shared/types.ts  DTOs shared by client and server
 src/             React client (pages, components, hooks, context, api client)
 src-tauri/       Tauri v2 desktop shell, config and icons
 tests/           node:test suites (calculator, crypto/validation, repo, tools)
-scripts/         zero-dependency icon generator
+scripts/         icon generator · version sync · sidecar packager (pkg)
 ```
 
 ## Testing
@@ -213,15 +238,21 @@ npm run typecheck   # strict TS across client + server
 npm test            # 22 tests: calculator parser, encryption, redaction,
                     # secret detection, repository CRUD, tool validation
 npm run build       # production bundle
+npm run sidecar:build  # package the desktop server; run it with
+                       #   EDITH_DATA_DIR=/tmp/edith EDITH_STATIC_DIR=$PWD/dist \
+                       #   NODE_ENV=production PORT=3100 ./src-tauri/binaries/edith-server-*
 ```
 
 The test suites run against temporary SQLite files and never touch `data/edith.db`.
 
 ## Known limitations
 
-- **No real Gemini call was executed in this build environment** (no user API key present). Streaming, error mapping and function calling are implemented against the documented v1beta REST API but were verified by typecheck/tests and rejected-key paths, not by a live completion. The connection test in Settings → AI is the first thing to run with your key.
+- **No real Gemini call was executed in this build environment** (no user API key present). Streaming, retries, error mapping and function calling are implemented against the documented v1beta REST API and default to `gemini-3.8-flash`, but were verified by typecheck/tests and rejected-key paths, not by a live completion. The connection test in Settings → AI is the first thing to run with your key.
+- Temporary Gemini failures (429/500/502/503/504 and network errors) are retried up to 3 times with exponential backoff and `Retry-After` support. Permanent failures (400/401/403/404) are returned immediately. Gemini 3/4 thinking uses `thinkingLevel` (low/medium/high); the numeric budget is still sent as `thinkingBudget` to Gemini 2.x models.
 - Voice requires a Chromium browser, microphone permission and a secure context; no continuous listening is implemented.
 - Generated code is never executed; there is no sandboxed execution runtime.
 - Web research summarises provider snippets through the chat tool. Page fetching exists server-side (`fetchPageText`) but is not exposed as a separate UI action.
-- Desktop packaging is configured and icon-complete but uncompiled here (no Rust toolchain); the packaged app expects the local server to be running.
+- The Windows installer was **not compiled in this environment** (Linux, no Windows runner or MSVC linker). The Rust shell type-checks for the Windows target and the sidecar executable was built and smoke-tested here; NSIS/MSI packaging and on-Windows startup are exercised only by the release workflow.
+- `pkg` executables are sometimes flagged by heuristic antivirus scanners. Code-sign the installer (and the sidecar if required by your certificate setup) before public distribution.
+- The bundled server uses a fixed loopback port (`3000`). If another program owns it, startup fails with a dialog and a log entry instead of silently misbehaving.
 - Single-operator session model (see Security).

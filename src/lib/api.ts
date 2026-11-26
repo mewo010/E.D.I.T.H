@@ -65,6 +65,8 @@ export interface SettingsPayload {
   ai: AiStatus;
   credentials: Record<'gemini' | 'tavily' | 'brave', { configured: boolean; source: string; hint: string }>;
   searchProvider: string | null;
+  models: string[];
+  defaultModel: string;
   environment: { production: boolean; version: string };
 }
 

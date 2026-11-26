@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:3000",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && npm run sidecar:build",
     "frontendDist": "http://127.0.0.1:3000"
   },
   "app": {
@@ -21,6 +21,7 @@
         "resizable": true,
         "fullscreen": false,
         "center": true,
+        "visible": false,
         "decorations": true,
         "theme": "Dark",
         "backgroundColor": "#030914"
@@ -33,6 +34,10 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
+    "externalBin": ["binaries/edith-server"],
+    "resources": {
+      "../dist/": "dist/"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -41,7 +46,7 @@
       "icons/icon.ico"
     ],
     "shortDescription": "Personal AI operating system",
-    "longDescription": "E.D.I.T.H. is a local-first personal AI assistant: conversational intelligence, voice, persistent memory, productivity tools and a developer workspace, powered by Google Gemini.",
+    "longDescription": "E.D.I.T.H. is a local-first personal AI assistant: conversational intelligence, voice, persistent memory, productivity tools and a developer workspace, powered by Google Gemini. The installer bundles its own server — no Node.js or source checkout required.",
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

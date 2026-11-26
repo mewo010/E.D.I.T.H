@@ -5,7 +5,7 @@
  */
 import crypto from 'node:crypto';
 import { db, LOCAL_USER_ID, nowIso } from './db.js';
-import { seal, unseal, DEFAULT_MODEL } from './config.js';
+import { seal, unseal, DEFAULT_MODEL, normalizeModel } from './config.js';
 import type { AiPrefs, AiStatus, CollectPrefs, GeneralPrefs, MemoryPrefs, VoicePrefs } from '../shared/types.js';
 
 export const DEFAULT_PREFS: CollectPrefs = {
@@ -64,6 +64,11 @@ export function getPrefs(userId = LOCAL_USER_ID): CollectPrefs {
       /* ignore corrupt setting, keep defaults */
     }
   }
+  // Saved preferences from older builds may still point at a shut-down or
+  // access-restricted Gemini 2.x model. Move them to the current default so an
+  // upgrade does not start failing with "model not found".
+  if (/^gemini-(1|2)\./i.test(out.ai.model)) out.ai.model = DEFAULT_MODEL;
+  out.ai.model = normalizeModel(out.ai.model);
   return out;
 }
 

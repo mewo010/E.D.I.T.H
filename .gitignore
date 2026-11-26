@@ -1,5 +1,6 @@
 node_modules
 dist
+dist-server
 data
 *.db
 *.db-shm
@@ -9,5 +10,6 @@ data
 .DS_Store
 src-tauri/target
 src-tauri/gen
+src-tauri/binaries
 *.log
 .uploads

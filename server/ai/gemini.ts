@@ -6,7 +6,7 @@
  * explicit handling of rate limits, missing models and configuration errors.
  * The API key never leaves this process.
  */
-import { GEMINI_BASE, redact } from '../config.js';
+import { GEMINI_BASE, RETRYABLE_STATUS, redact } from '../config.js';
 import type { AiPrefs, ToolCallRecord } from '../../shared/types.js';
 import { executeTool, functionDeclarations, getTool, logToolActivity } from './tools.js';
 
@@ -67,6 +67,95 @@ function friendlyError(status: number, raw: string, model: string): GeminiError 
     default:
       return new GeminiError(`Gemini request failed (${status})${safe ? `: ${safe}` : ''}.`, status, 'upstream_error');
   }
+}
+
+const MAX_ATTEMPTS = 3;
+const MAX_BACKOFF_MS = 8_000;
+
+function isAbortError(error: unknown): boolean {
+  return (error as Error)?.name === 'AbortError';
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Retry only transient failures (429 / 500 / 502 / 503 / 504 and network
+ * errors) with exponential backoff and jitter. 400/401/403/404 are permanent:
+ * a bad key or an unknown model is returned immediately instead of being
+ * retried three times. Retry-After is honoured when Gemini sends it.
+ */
+async function fetchGemini(
+  url: string,
+  init: RequestInit,
+  options: { model: string; signal?: AbortSignal; attempts?: number },
+): Promise<Response> {
+  const attempts = options.attempts ?? MAX_ATTEMPTS;
+  let lastNetworkError: Error | null = null;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let retryAfterMs: number | undefined;
+    try {
+      const response = await fetch(url, { ...init, signal: options.signal });
+      if (!RETRYABLE_STATUS.has(response.status)) return response;
+      if (attempt === attempts) return response;
+      // Drain the body so the connection can be reused before retrying.
+      await response.text().catch(() => '');
+      const header = Number(response.headers.get('retry-after'));
+      if (Number.isFinite(header) && header > 0) retryAfterMs = Math.min(header * 1000, 10_000);
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      lastNetworkError = error as Error;
+      if (attempt === attempts) {
+        throw new GeminiError(
+          `Network error contacting Gemini: ${redact((error as Error).message)}`,
+          0,
+          'network',
+        );
+      }
+    }
+    const backoff = retryAfterMs ?? Math.min(MAX_BACKOFF_MS, 700 * 2 ** (attempt - 1)) + Math.floor(Math.random() * 250);
+    console.warn(
+      `[gemini] ${url.includes(':streamGenerateContent') ? 'stream' : 'metadata'} request for ${options.model} failed transiently; retrying in ${backoff}ms (attempt ${attempt + 1}/${attempts})`,
+    );
+    await sleep(backoff, options.signal);
+  }
+
+  throw new GeminiError(
+    `Network error contacting Gemini: ${redact(lastNetworkError?.message ?? 'unknown error')}`,
+    0,
+    'network',
+  );
+}
+
+/** Gemini 3/4 replaced numeric thinkingBudget with low/medium/high levels. */
+function thinkingConfigFor(
+  model: string,
+  budget: number | null | undefined,
+): Record<string, unknown> | null {
+  if (budget === null || budget === undefined) return null;
+  if (/^gemini-(3|4)\b/i.test(model)) {
+    // Gemini 3+ always thinks and rejects `minimal`, so 0 means "model default".
+    if (budget <= 0) return null;
+    const level = budget <= 2048 ? 'low' : budget <= 8192 ? 'medium' : 'high';
+    return { thinkingLevel: level };
+  }
+  return { thinkingBudget: budget };
 }
 
 async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
@@ -132,9 +221,6 @@ function buildRequestBody(opts: GeminiRunOptions, contents: GeminiContent[]) {
       temperature: opts.prefs.temperature,
       maxOutputTokens: opts.prefs.maxOutputTokens,
       topP: opts.prefs.topP,
-      ...(opts.prefs.thinkingBudget !== null && opts.prefs.thinkingBudget !== undefined
-        ? { thinkingConfig: { thinkingBudget: opts.prefs.thinkingBudget } }
-        : {}),
     },
     safetySettings: [
       { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
@@ -143,6 +229,8 @@ function buildRequestBody(opts: GeminiRunOptions, contents: GeminiContent[]) {
       { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
     ],
   };
+  const thinking = thinkingConfigFor(opts.model, opts.prefs.thinkingBudget);
+  if (thinking) (body.generationConfig as Record<string, unknown>).thinkingConfig = thinking;
   if (declarations.length) {
     body.tools = [{ functionDeclarations: declarations }];
     body.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
@@ -185,18 +273,21 @@ export async function runGemini(opts: GeminiRunOptions): Promise<GeminiRunResult
     const url = `${GEMINI_BASE}/models/${encodeURIComponent(opts.model)}:streamGenerateContent?alt=sse`;
     let response: Response;
     try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': opts.apiKey,
+      response = await fetchGemini(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': opts.apiKey,
+          },
+          body: JSON.stringify(buildRequestBody(opts, contents)),
         },
-        body: JSON.stringify(buildRequestBody(opts, contents)),
-        signal: opts.signal,
-      });
+        { model: opts.model, signal: opts.signal },
+      );
     } catch (error) {
-      if ((error as Error).name === 'AbortError') return { text: fullText, toolCalls, usage, aborted: true };
-      throw new GeminiError(`Network error contacting Gemini: ${(error as Error).message}`, 0, 'network');
+      if (isAbortError(error)) return { text: fullText, toolCalls, usage, aborted: true };
+      throw error;
     }
 
     if (!response.ok || !response.body) {
@@ -334,10 +425,11 @@ export async function testGeminiConnection(
 ): Promise<{ ok: boolean; message: string; models?: string[]; latencyMs: number }> {
   const started = Date.now();
   try {
-    const res = await fetch(`${GEMINI_BASE}/models?pageSize=200`, {
-      headers: { 'x-goog-api-key': apiKey },
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await fetchGemini(
+      `${GEMINI_BASE}/models?pageSize=200`,
+      { headers: { 'x-goog-api-key': apiKey } },
+      { model, signal: AbortSignal.timeout(15000) },
+    );
     const latencyMs = Date.now() - started;
     if (!res.ok) {
       const err = friendlyError(res.status, await res.text().catch(() => ''), model);
@@ -372,10 +464,11 @@ export async function testGeminiConnection(
 }
 
 export async function listGeminiModels(apiKey: string): Promise<string[]> {
-  const res = await fetch(`${GEMINI_BASE}/models?pageSize=200`, {
-    headers: { 'x-goog-api-key': apiKey },
-    signal: AbortSignal.timeout(15000),
-  });
+  const res = await fetchGemini(
+    `${GEMINI_BASE}/models?pageSize=200`,
+    { headers: { 'x-goog-api-key': apiKey } },
+    { model: '', signal: AbortSignal.timeout(15000) },
+  );
   if (!res.ok) throw friendlyError(res.status, await res.text().catch(() => ''), '');
   const data = (await res.json()) as { models?: { name?: string; supportedGenerationMethods?: string[] }[] };
   return (data.models ?? [])

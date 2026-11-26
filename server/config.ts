@@ -4,14 +4,30 @@
  * Secrets are encrypted at rest with AES-256-GCM. The master key comes from
  * EDITH_SECRET, or is generated once into data/master.key (mode 0600).
  * Plaintext keys never touch the database, the client bundle, or the logs.
+ *
+ * The same module runs from source (`tsx server/index.ts`) and from the
+ * packaged Tauri sidecar. In the packaged case the executable lives in the
+ * installation directory, so runtime data must come from EDITH_DATA_DIR
+ * (set by the desktop shell to the per-user app-data folder).
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
-export const ROOT = path.resolve(import.meta.dirname, '..');
+/** `__dirname` exists in the packaged CommonJS bundle; import.meta in dev ESM. */
+const MODULE_DIR =
+  typeof __dirname === 'string' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
+
+/** True when running from a `pkg` executable (the bundled Tauri sidecar). */
+export const IS_PACKAGED = Boolean((process as NodeJS.Process & { pkg?: string }).pkg);
+
+/** Installation/checkout root. Packaged: the folder holding the executable. */
+export const ROOT = IS_PACKAGED ? path.dirname(process.execPath) : path.resolve(MODULE_DIR, '..');
 
 // Load .env without adding a dependency. Node >=20.12 exposes process.loadEnvFile.
+// A packaged install has no .env; the desktop shell passes configuration via env.
 try {
   const envPath = path.join(ROOT, '.env');
   if (fs.existsSync(envPath)) (process as NodeJS.Process & { loadEnvFile: (p: string) => void }).loadEnvFile(envPath);
@@ -21,9 +37,25 @@ try {
 
 export const IS_PROD = process.env.NODE_ENV === 'production';
 export const PORT = Number(process.env.PORT || 3000);
+// Bind to loopback when packaged: the API must never be reachable from the LAN.
+export const HOST = process.env.HOST || (IS_PACKAGED ? '127.0.0.1' : '0.0.0.0');
 export const APP_VERSION = '1.0.0';
-export const DATA_DIR = path.resolve(ROOT, process.env.DATA_DIR || 'data');
+
+function defaultDataDir(): string {
+  if (!IS_PACKAGED) return path.join(ROOT, 'data');
+  const base = process.env.APPDATA || process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+  return path.join(base, 'E.D.I.T.H.');
+}
+
+export const DATA_DIR = path.resolve(
+  process.env.EDITH_DATA_DIR || process.env.DATA_DIR || defaultDataDir(),
+);
 export const DB_PATH = path.resolve(ROOT, process.env.DATABASE_PATH || path.join(DATA_DIR, 'edith.db'));
+
+/** Built React client. The desktop bundle ships it as a Tauri resource. */
+export const STATIC_DIR = process.env.EDITH_STATIC_DIR
+  ? path.resolve(process.env.EDITH_STATIC_DIR)
+  : path.join(ROOT, 'dist');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -78,5 +110,32 @@ export function redact(text: string): string {
     .replace(/(key=)[^&\s]+/gi, '$1•••redacted');
 }
 
-export const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+// ── Gemini model configuration ────────────────────────────────────────────
+// Single source of truth. The Settings UI reads this list from /api/settings,
+// GEMINI_MODEL overrides the default without a rebuild, and the REST client
+// uses whatever the user saved (normalised to a bare model id).
+//
+// Verified against https://ai.google.dev/gemini-api/docs/models (November 2026):
+// `gemini-3.8-flash` is the current stable Flash model, supports
+// streamGenerateContent, function calling and thinking (low/medium/high).
+// Gemini 2.x models are either shut down (2.0) or access-restricted (2.5).
+export const DEFAULT_MODEL = normalizeModel(process.env.GEMINI_MODEL || 'gemini-3.8-flash');
+
+export const GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-argon',
+] as const;
+
+/** Accept `models/gemini-x` and stray whitespace; never an empty model. */
+export function normalizeModel(model: string | null | undefined): string {
+  const cleaned = String(model ?? '').trim().replace(/^models\//, '');
+  return cleaned || 'gemini-3.8-flash';
+}
+
 export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+/** Errors that are worth another attempt; everything else is permanent. */
+export const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);

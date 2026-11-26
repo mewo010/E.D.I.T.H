@@ -20,7 +20,7 @@ import { listGeminiModels, testGeminiConnection } from '../ai/gemini.js';
 import { activeSearchProvider, webSearch } from '../ai/websearch.js';
 import { executeTool, toolCatalogue } from '../ai/tools.js';
 import { activity, listSessions } from '../security.js';
-import { APP_VERSION, IS_PROD } from '../config.js';
+import { APP_VERSION, DEFAULT_MODEL, GEMINI_MODELS, IS_PROD } from '../config.js';
 import type { IntegrationState, SystemStatus } from '../../shared/types.js';
 
 export const systemRouter = Router();
@@ -169,6 +169,8 @@ systemRouter.get('/settings', (req, res) => {
       brave: credentialInfo(PROVIDERS.brave, userId),
     },
     searchProvider: activeSearchProvider(),
+    models: [...GEMINI_MODELS],
+    defaultModel: DEFAULT_MODEL,
     environment: { production: IS_PROD, version: APP_VERSION },
   });
 });

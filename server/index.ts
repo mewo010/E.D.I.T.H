@@ -2,12 +2,16 @@
  * E.D.I.T.H. server entry point.
  * Express API + SQLite + Gemini, serving the built React client in production
  * and mounting Vite's dev middleware in development.
+ *
+ * In the packaged desktop app this file is bundled into a `pkg` executable
+ * that Tauri launches as a sidecar; STATIC_DIR then points at the client
+ * resources shipped inside the installer.
  */
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';
 import fs from 'node:fs';
-import { IS_PROD, PORT, ROOT, APP_VERSION } from './config.js';
+import { IS_PROD, PORT, HOST, STATIC_DIR, APP_VERSION, IS_PACKAGED } from './config.js';
 import { requireSession, rateLimit, sessionMiddleware } from './security.js';
 import { chatRouter } from './routes/chat.js';
 import { conversationsRouter } from './routes/conversations.js';
@@ -83,13 +87,12 @@ app.use((err: Error & { status?: number }, _req: express.Request, res: express.R
 
 async function start(): Promise<void> {
   if (IS_PROD) {
-    const dist = path.join(ROOT, 'dist');
-    if (!fs.existsSync(path.join(dist, 'index.html'))) {
-      console.error('[server] dist/index.html not found — run `npm run build` first.');
+    if (!fs.existsSync(path.join(STATIC_DIR, 'index.html'))) {
+      console.error(`[server] index.html not found in ${STATIC_DIR} — run \`npm run build\` first.`);
       process.exit(1);
     }
     app.use(
-      express.static(dist, {
+      express.static(STATIC_DIR, {
         index: false,
         maxAge: '1h',
         setHeaders: (res, filePath) => {
@@ -98,21 +101,48 @@ async function start(): Promise<void> {
       }),
     );
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(dist, 'index.html'));
+      res.sendFile(path.join(STATIC_DIR, 'index.html'));
     });
   } else {
-    const { createServer } = await import('vite');
+    // Resolved at runtime so bundlers/packagers do not pull Vite into the
+    // production sidecar executable.
+    const vitePackage = 'vite';
+    const { createServer } = (await import(vitePackage)) as typeof import('vite');
     const vite = await createServer({
-      root: ROOT,
-      server: { middlewareMode: true, host: '0.0.0.0', allowedHosts: true },
+      root: path.resolve(STATIC_DIR, '..'),
+      server: { middlewareMode: true, host: HOST, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[edith] ${APP_VERSION} listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(
+      `[edith] ${APP_VERSION} listening on http://${HOST}:${PORT} (${IS_PROD ? 'production' : 'development'}${IS_PACKAGED ? ', sidecar' : ''})`,
+    );
+    console.log(`[edith] static: ${STATIC_DIR}`);
   });
+
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    console.error(`[server] could not listen on ${HOST}:${PORT}: ${error.message}`);
+    process.exit(1);
+  });
+
+  // The desktop shell kills this process on exit. If it is force-killed (Task
+  // Manager, crash), no shutdown code runs, so stop as soon as the parent PID
+  // disappears instead of leaving an orphaned server holding the database.
+  const parentPid = Number(process.env.EDITH_PARENT_PID || 0);
+  if (IS_PACKAGED && Number.isInteger(parentPid) && parentPid > 0) {
+    const watchdog = setInterval(() => {
+      try {
+        process.kill(parentPid, 0);
+      } catch {
+        console.log('[server] desktop shell is gone; shutting down');
+        process.exit(0);
+      }
+    }, 5_000);
+    watchdog.unref();
+  }
 }
 
 start().catch((error) => {

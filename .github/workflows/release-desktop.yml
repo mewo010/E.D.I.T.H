@@ -143,7 +143,7 @@ jobs:
             echo "### Install"
             echo
             echo "1. Download the \`.exe\` (NSIS) or \`.msi\` installer below."
-            echo "2. The desktop window loads the local E.D.I.T.H. server on \`http://127.0.0.1:3000\`. In a checkout of this repository run \`npm ci && npm run build && npm start\`, then launch the app."
+            echo "2. Launch E.D.I.T.H. from the Start menu. The installer bundles its own Node.js server (a Tauri sidecar), so Node.js, npm and this repository are not required."
             echo "3. Add a Google AI Studio API key in Settings → AI. Web research needs a Tavily or Brave Search key in Settings → Integrations."
             echo
             echo "SHA-256 checksums for every asset are in \`SHA256SUMS.txt\`."
@@ -225,6 +225,18 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Build client
+        run: npm run build
+
+      - name: Build packaged sidecar
+        run: npm run sidecar:build
+
+      # Gate the release on the executable that actually ships: boot it, check
+      # the health endpoint, the authenticated API and the bundled client page,
+      # then shut it down. A broken sidecar fails here instead of after publish.
+      - name: Smoke-test the packaged sidecar
+        run: npm run sidecar:smoke
 
       - name: Build installer and publish release
         id: tauri
