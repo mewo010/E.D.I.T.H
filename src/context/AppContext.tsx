@@ -31,7 +31,7 @@ interface AppContextValue {
   toasts: Toast[];
   dismissToast: (id: number) => void;
   voice: SynthesisState;
-  speak: (text: string) => void;
+  speak: (text: string, onEnd?: () => void) => void;
   stopSpeaking: () => void;
   recognitionSupported: boolean;
 }
@@ -132,9 +132,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const speak = useCallback(
-    (text: string) => {
-      if (!prefs) return;
-      voice.speak(text, prefs.voice as VoicePrefs);
+    (text: string, onEnd?: () => void) => {
+      if (!prefs) {
+        onEnd?.();
+        return;
+      }
+      voice.speak(text, prefs.voice as VoicePrefs, onEnd);
     },
     [prefs, voice],
   );

@@ -137,7 +137,13 @@ async function handleStream(req: Request, res: Response, mode: 'send' | 'regener
   send(res, { t: 'meta', conversationId, truncated });
 
   const controller = new AbortController();
-  req.on('close', () => controller.abort());
+  // `req` emits 'close' as soon as its body has been read (Node 16+), which is
+  // immediately here because express.json() already consumed it — listening
+  // there aborted every generation before Gemini was even called. A response
+  // 'close' only means the client went away when it has not completed.
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
 
   const history = repo.conversationMessagesForContext(conversationId, 24);
   const contents = historyToContents(history);

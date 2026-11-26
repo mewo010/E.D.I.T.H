@@ -17,6 +17,8 @@ import {
   MessageSquarePlus,
   Mic,
   Pencil,
+  Phone,
+  PhoneOff,
   Pin,
   RefreshCw,
   Search,
@@ -37,6 +39,10 @@ import { useApp } from '../context/AppContext';
 import { useSpeechRecognition } from '../hooks/useSpeech';
 import { api, confirmTool, streamChat, streamRegenerate } from '../lib/api';
 import { copyText, formatTime, relativeTime } from '../lib/format';
+
+// Recognition errors that will not fix themselves on a retry.
+const FATAL_VOICE_ERRORS = new Set(['not-allowed', 'service-not-allowed', 'audio-capture']);
+const MAX_LIVE_RESTARTS = 6;
 
 const SUGGESTIONS = [
   { icon: <ListTodo size={14} />, text: 'Summarise my open tasks and tell me what to prioritise.' },
@@ -131,6 +137,16 @@ export default function Chat() {
   const handledPrompt = useRef<string | null>(null);
   const textAccumulator = useRef('');
 
+  // Live voice conversation: listen, answer out loud, listen again.
+  const [liveMode, setLiveMode] = useState(false);
+  const liveRef = useRef(false);
+  liveRef.current = liveMode;
+  const liveRestartsRef = useRef(0);
+  const lastVoiceErrorRef = useRef<string | null>(null);
+  const recognitionRef = useRef<{ start: () => void; stop: () => void } | null>(null);
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+
   const aiReady = status?.ai.configured ?? false;
   const activeConversation = conversations.find((c) => c.id === conversationId) ?? null;
 
@@ -185,10 +201,59 @@ export default function Chat() {
     setShowJump(distance > 260);
   };
 
+  /** Reopen the microphone once the reply has been spoken (or was silent). */
+  const resumeLiveListening = (delay = 350) => {
+    window.setTimeout(() => {
+      if (!liveRef.current || streamingRef.current) return;
+      if (lastVoiceErrorRef.current && FATAL_VOICE_ERRORS.has(lastVoiceErrorRef.current)) {
+        liveRef.current = false;
+        setLiveMode(false);
+        toast('Live voice stopped: the browser blocked the microphone or speech service.', 'error');
+        return;
+      }
+      if (voiceRef.current.speaking) return;
+      if (liveRestartsRef.current >= MAX_LIVE_RESTARTS) {
+        liveRef.current = false;
+        setLiveMode(false);
+        toast('Live voice paused — nothing was heard. Tap the phone button to resume.', 'info');
+        return;
+      }
+      liveRestartsRef.current += 1;
+      recognitionRef.current?.start();
+    }, delay);
+  };
+
   const recognition = useSpeechRecognition({
     lang: prefs?.voice.language ?? 'en-US',
-    onFinal: (text) => setDraft((current) => (current ? `${current} ${text}` : text)),
+    continuous: liveMode,
+    onFinal: (text) => {
+      if (liveRef.current) {
+        lastVoiceErrorRef.current = null;
+        liveRestartsRef.current = 0;
+        recognitionRef.current?.stop();
+        if (streamingRef.current) return;
+        setDraft('');
+        void sendMessage(text);
+        return;
+      }
+      setDraft((current) => (current ? `${current} ${text}` : text));
+    },
+    onError: (code) => {
+      lastVoiceErrorRef.current = code;
+    },
+    onEnd: () => {
+      if (liveRef.current) resumeLiveListening();
+    },
   });
+
+  recognitionRef.current = { start: recognition.start, stop: recognition.stop };
+
+  // Opening the microphone from an effect guarantees the hook has re-rendered
+  // with `continuous` set for live mode before start() reads it.
+  useEffect(() => {
+    if (!liveMode) return;
+    recognitionRef.current?.start();
+  }, [liveMode]);
 
   const coreState: CoreState = recognition.listening
     ? 'listening'
@@ -213,8 +278,17 @@ export default function Chat() {
         void loadConversations();
       }
       void refreshStatus();
-      if (spokenText && prefs?.voice.autoSpeak) {
-        setTimeout(() => speak(spokenText), 150);
+      if (spokenText && (prefs?.voice.autoSpeak || liveRef.current)) {
+        // Hands-free: listen again as soon as the reply has been spoken.
+        setTimeout(
+          () =>
+            speak(spokenText, () => {
+              if (liveRef.current) resumeLiveListening(0);
+            }),
+          150,
+        );
+      } else if (liveRef.current) {
+        resumeLiveListening();
       }
     },
     [loadConversations, loadMessages, prefs?.voice.autoSpeak, refreshStatus, speak],
@@ -230,6 +304,7 @@ export default function Chat() {
         return;
       }
 
+      if (liveRef.current) recognitionRef.current?.stop();
       setError(null);
       streamingRef.current = true;
       setStreaming(true);
@@ -280,6 +355,12 @@ export default function Chat() {
         },
         onError: (err: { code: string; message: string }) => {
           if (!convId || err.code === 'http_error' || err.code === 'ai_not_configured') failedBeforeMessage = true;
+          if (liveRef.current) {
+            liveRef.current = false;
+            setLiveMode(false);
+          }
+          // A failed send must never look like a delivered message.
+          toast(err.message, 'error');
           streamingRef.current = false;
           setError(err);
           setStreaming(false);
@@ -298,7 +379,7 @@ export default function Chat() {
             {
               conversationId: options.conversationId ?? activeIdRef.current ?? undefined,
               message: body,
-              voiceMode: !!prefs?.voice.autoSpeak,
+              voiceMode: !!prefs?.voice.autoSpeak || liveRef.current,
             },
             handlers,
             controller.signal,
@@ -355,6 +436,26 @@ export default function Chat() {
     streamingRef.current = false;
     abortRef.current?.abort();
     setPendingConfirm(null);
+  };
+
+  const toggleLiveVoice = () => {
+    if (liveMode) {
+      liveRef.current = false;
+      setLiveMode(false);
+      recognition.cancel();
+      stopSpeaking();
+      return;
+    }
+    if (!recognitionSupported) {
+      toast('Live voice needs speech recognition. Use Chrome or Edge.', 'error');
+      return;
+    }
+    liveRestartsRef.current = 0;
+    lastVoiceErrorRef.current = null;
+    liveRef.current = true;
+    setLiveMode(true);
+    recognition.clearError();
+    toast('Live voice on — speak normally and the reply is spoken back.', 'info');
   };
 
   const resolveConfirmation = async (approved: boolean) => {
@@ -606,23 +707,6 @@ export default function Chat() {
         </header>
 
         <div ref={scrollRef} onScroll={onScroll} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5">
-          {error && (
-            <div className="mx-auto mb-3 flex max-w-3xl items-start gap-2 rounded-lg border border-neg/30 bg-neg/10 px-3 py-2 text-[12px] text-ink">
-              <AlertTriangle size={15} className="mt-0.5 shrink-0 text-neg" />
-              <div className="min-w-0 flex-1">
-                <p className="leading-snug">{error.message}</p>
-                {error.code === 'ai_not_configured' && (
-                  <button type="button" className="mt-1 underline text-cyan" onClick={() => navigate('/settings?section=ai')}>
-                    Open AI configuration
-                  </button>
-                )}
-              </div>
-              <button type="button" onClick={() => setError(null)} aria-label="Dismiss error" className="text-muted hover:text-ink">
-                <X size={14} />
-              </button>
-            </div>
-          )}
-
           {loadingMessages && messages.length === 0 ? (
             <div className="flex h-full items-center justify-center">
               <Spinner className="h-5 w-5 text-cyan/60" />
@@ -783,13 +867,29 @@ export default function Chat() {
 
         {/* Composer */}
         <div className="border-t border-cyan/10 bg-void/60 px-3 py-2.5 backdrop-blur-md sm:px-5">
-          {recognition.error && <p className="mb-1.5 text-[11px] text-warn">{recognition.error}</p>}
+          {error && (
+            <div className="mx-auto mb-2 flex max-w-3xl items-start gap-2 rounded-lg border border-neg/30 bg-neg/10 px-3 py-2 text-[12px] text-ink">
+              <AlertTriangle size={15} className="mt-0.5 shrink-0 text-neg" />
+              <div className="min-w-0 flex-1">
+                <p className="leading-snug">{error.message}</p>
+                {error.code === 'ai_not_configured' && (
+                  <button type="button" className="mt-1 underline text-cyan" onClick={() => navigate('/settings?section=ai')}>
+                    Open AI configuration
+                  </button>
+                )}
+              </div>
+              <button type="button" onClick={() => setError(null)} aria-label="Dismiss error" className="text-muted hover:text-ink">
+                <X size={14} />
+              </button>
+            </div>
+          )}
+          {recognition.error && <p className="mx-auto mb-1.5 max-w-3xl text-[11px] text-warn">{recognition.error}</p>}
           <div className="mx-auto max-w-3xl">
             <div className="panel p-2">
               <div className="flex items-end gap-2">
                 <button
                   type="button"
-                  disabled={!recognitionSupported}
+                  disabled={!recognitionSupported || liveMode}
                   onClick={() => (recognition.listening ? recognition.stop() : recognition.start())}
                   className={`btn h-9 w-9 shrink-0 rounded-lg p-0 ${
                     recognition.listening
@@ -800,6 +900,27 @@ export default function Chat() {
                   title={recognitionSupported ? 'Voice input' : 'Speech recognition is not supported in this browser'}
                 >
                   <Mic size={16} />
+                </button>
+                <button
+                  type="button"
+                  disabled={!recognitionSupported}
+                  onClick={toggleLiveVoice}
+                  className={`btn h-9 w-9 shrink-0 rounded-lg p-0 ${
+                    liveMode
+                      ? 'animate-pulse border border-pos/60 bg-pos/15 text-pos'
+                      : 'border border-cyan/15 bg-white/[0.02] text-muted hover:text-cyan'
+                  }`}
+                  aria-pressed={liveMode}
+                  aria-label={liveMode ? 'Stop live voice conversation' : 'Start live voice conversation'}
+                  title={
+                    recognitionSupported
+                      ? liveMode
+                        ? 'Live voice conversation on — tap to end'
+                        : 'Live voice conversation: speak and the reply is spoken back'
+                      : 'Live voice needs speech recognition (Chrome or Edge)'
+                  }
+                >
+                  {liveMode ? <PhoneOff size={16} /> : <Phone size={16} />}
                 </button>
                 <textarea
                   ref={textareaRef}
@@ -835,8 +956,16 @@ export default function Chat() {
               <div className="mt-1 flex items-center justify-between gap-2 px-1 text-[9.5px] text-muted/50">
                 <span className="flex items-center gap-2">
                   <span className="flex items-center gap-1">
-                    <StatusDot tone={recognition.listening ? 'warn' : 'idle'} />
-                    {recognition.listening ? 'transcribing…' : recognitionSupported ? 'voice ready' : 'voice unavailable'}
+                    <StatusDot tone={liveMode ? 'ok' : recognition.listening ? 'warn' : 'idle'} pulse={liveMode} />
+                    {liveMode
+                      ? recognition.listening
+                        ? 'live · listening'
+                        : 'live · thinking'
+                      : recognition.listening
+                        ? 'transcribing…'
+                        : recognitionSupported
+                          ? 'voice ready'
+                          : 'voice unavailable'}
                   </span>
                   {prefs?.voice.autoSpeak && (
                     <span className="flex items-center gap-1 text-cyan/60">
@@ -845,7 +974,11 @@ export default function Chat() {
                   )}
                 </span>
                 <span className="hidden sm:block">
-                  {streaming ? 'streaming response…' : 'enter to send · shift+enter newline'}
+                  {streaming
+                    ? 'streaming response…'
+                    : liveMode
+                      ? 'just speak — replies are spoken'
+                      : 'enter to send · shift+enter newline'}
                 </span>
               </div>
             </div>

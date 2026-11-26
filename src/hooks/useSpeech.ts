@@ -68,14 +68,18 @@ export function useSpeechRecognition(options: {
   onInterim?: (text: string) => void;
   onStart?: () => void;
   onEnd?: () => void;
+  /** Keep the microphone open between utterances (hands-free conversations). */
+  continuous?: boolean;
+  /** Raw SpeechRecognition error code, so callers can react to fatal ones. */
+  onError?: (code: string) => void;
 }): RecognitionState {
-  const { lang, onFinal, onInterim, onStart, onEnd } = options;
+  const { lang, onFinal, onInterim, onStart, onEnd, continuous = false, onError } = options;
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const handlersRef = useRef({ onFinal, onInterim, onStart, onEnd });
-  handlersRef.current = { onFinal, onInterim, onStart, onEnd };
+  const handlersRef = useRef({ onFinal, onInterim, onStart, onEnd, onError });
+  handlersRef.current = { onFinal, onInterim, onStart, onEnd, onError };
 
   const supported = useMemo(() => getRecognitionCtor() !== null, []);
 
@@ -121,6 +125,7 @@ export function useSpeechRecognition(options: {
         };
         const message = messages[event.error] ?? `Speech recognition error: ${event.error}`;
         if (message) setError(message);
+        handlersRef.current.onError?.(event.error);
         setListening(false);
       };
       recognition.onend = () => {
@@ -141,6 +146,7 @@ export function useSpeechRecognition(options: {
     }
     try {
       recognition.lang = lang;
+      recognition.continuous = continuous;
       recognition.start();
     } catch (err) {
       // InvalidStateError fires if start() is called twice; ignore it.
@@ -148,7 +154,7 @@ export function useSpeechRecognition(options: {
         setError((err as Error).message);
       }
     }
-  }, [ensure, lang]);
+  }, [continuous, ensure, lang]);
 
   const stop = useCallback(() => {
     recognitionRef.current?.stop();
@@ -175,7 +181,8 @@ export interface SynthesisState {
   voices: SpeechSynthesisVoice[];
   speaking: boolean;
   paused: boolean;
-  speak: (text: string, prefs: VoicePrefs) => void;
+  /** `onDone` runs after playback finishes (or immediately if nothing plays). */
+  speak: (text: string, prefs: VoicePrefs, onDone?: () => void) => void;
   stop: () => void;
   pause: () => void;
   resume: () => void;
@@ -203,6 +210,9 @@ export function useSpeechSynthesis(): SynthesisState {
   const [speaking, setSpeaking] = useState(false);
   const [paused, setPaused] = useState(false);
   const [activeVoiceName, setActiveVoiceName] = useState<string | null>(null);
+  // Invalidates callbacks of a cancelled utterance: speechSynthesis.cancel()
+  // still fires 'end' on the old one, which must not resume listening early.
+  const utteranceSeq = useRef(0);
 
   useEffect(() => {
     if (!supported) return;
@@ -216,8 +226,12 @@ export function useSpeechSynthesis(): SynthesisState {
   }, [supported]);
 
   const speak = useCallback(
-    (text: string, prefs: VoicePrefs) => {
-      if (!supported || !text.trim()) return;
+    (text: string, prefs: VoicePrefs, onDone?: () => void) => {
+      if (!supported || !text.trim()) {
+        onDone?.();
+        return;
+      }
+      const seq = ++utteranceSeq.current;
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(speechFriendly(text));
       utterance.lang = prefs.language || 'en-US';
@@ -234,13 +248,17 @@ export function useSpeechSynthesis(): SynthesisState {
         setActiveVoiceName(chosen?.name ?? null);
       };
       utterance.onend = () => {
+        if (seq !== utteranceSeq.current) return;
         setSpeaking(false);
         setPaused(false);
         setActiveVoiceName(null);
+        onDone?.();
       };
       utterance.onerror = () => {
+        if (seq !== utteranceSeq.current) return;
         setSpeaking(false);
         setPaused(false);
+        onDone?.();
       };
       window.speechSynthesis.speak(utterance);
     },
@@ -249,6 +267,7 @@ export function useSpeechSynthesis(): SynthesisState {
 
   const stop = useCallback(() => {
     if (!supported) return;
+    utteranceSeq.current += 1;
     window.speechSynthesis.cancel();
     setSpeaking(false);
     setPaused(false);

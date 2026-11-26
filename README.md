@@ -34,7 +34,7 @@ E.D.I.T.H. is a working application, not a mockup: a React + TypeScript client, 
 | Cinematic dashboard with live state, AI core states, panels | ✅ real data from `/api/status` |
 | Gemini chat, streaming, persistence, regenerate, stop, copy | ✅ |
 | Secure API-key configuration + connection test + model discovery | ✅ encrypted at rest |
-| Voice input (Web Speech API) and spoken replies | ✅ Chromium browsers |
+| Voice input, spoken replies and hands-free live voice conversation | ✅ Chromium browsers |
 | Memory: create/edit/delete/search/pin/categories, prompt injection | ✅ credentials refused |
 | Tasks, reminders, notes, projects (full CRUD, persistence) | ✅ |
 | Calculator, date/time, app status, web search tools | ✅ |
@@ -98,7 +98,8 @@ Add a **Tavily** or **Brave Search** key in **Settings → Integrations**. Tavil
 
 - **Recognition** uses the browser's `SpeechRecognition` implementation. It exists in Chromium browsers (Chrome, Edge, Brave) and requires a secure context (`https://` or `localhost`) plus microphone permission. **Firefox does not implement it**, and the UI says so rather than pretending.
 - **Synthesis** uses `speechSynthesis`; the voice list comes from the operating system, so availability and quality vary by machine.
-- Recognition only runs while you press the microphone button. There is **no background or always-on listening** — the code has no continuous loop.
+- **Live voice** (the phone button in the composer) is a hands-free conversation loop: it keeps the microphone open, sends each finished utterance as a message, speaks the reply, then reopens the microphone. It never listens while E.D.I.T.H. is speaking, stops itself on microphone/permission errors, and after six silent restarts it pauses and asks you to restart it. Closing the conversation, pressing the phone button again, or any send error ends the loop.
+- The microphone button is dictation only: speech is transcribed into the text box and you press send. Recognition runs only while you explicitly start it — there is no always-on listening.
 - The `useSpeech` hook is written against small interfaces so an external speech provider can be added without touching the UI.
 - Auto-speech is a preference (Settings → Voice, or the wave button in chat). Spoken output strips Markdown and code blocks.
 
@@ -249,7 +250,7 @@ The test suites run against temporary SQLite files and never touch `data/edith.d
 
 - **No real Gemini call was executed in this build environment** (no user API key present). Streaming, retries, error mapping and function calling are implemented against the documented v1beta REST API and default to `gemini-3.8-flash`, but were verified by typecheck/tests and rejected-key paths, not by a live completion. The connection test in Settings → AI is the first thing to run with your key.
 - Temporary Gemini failures (429/500/502/503/504 and network errors) are retried up to 3 times with exponential backoff and `Retry-After` support. Permanent failures (400/401/403/404) are returned immediately. Gemini 3/4 thinking uses `thinkingLevel` (low/medium/high); the numeric budget is still sent as `thinkingBudget` to Gemini 2.x models.
-- Voice requires a Chromium browser, microphone permission and a secure context; no continuous listening is implemented.
+- Voice requires a Chromium browser, microphone permission and a secure context. Live voice depends on the browser's recognition service, which ends the session after silence; the loop restarts it up to six times in a row, then pauses.
 - Generated code is never executed; there is no sandboxed execution runtime.
 - Web research summarises provider snippets through the chat tool. Page fetching exists server-side (`fetchPageText`) but is not exposed as a separate UI action.
 - The Windows installer was **not compiled in this environment** (Linux, no Windows runner or MSVC linker). The Rust shell type-checks for the Windows target and the sidecar executable was built and smoke-tested here; NSIS/MSI packaging and on-Windows startup are exercised only by the release workflow.

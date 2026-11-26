@@ -50,7 +50,11 @@ developerRouter.post('/developer/stream', async (req, res) => {
   res.flushHeaders?.();
 
   const controller = new AbortController();
-  req.on('close', () => controller.abort());
+  // See chat.ts: `req` 'close' fires as soon as the body is read, so abort only
+  // when the response itself closes before completing.
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
 
   const userText = [
     `Task: ${MODE_INSTRUCTIONS[mode]}`,
