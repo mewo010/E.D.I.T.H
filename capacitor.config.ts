@@ -30,9 +30,23 @@ const config: CapacitorConfig = {
     backgroundColor: '#030914',
   },
 
+  plugins: {
+    // The connect screen calls `Capacitor.Plugins.CapacitorHttp.request()`
+    // directly for its reachability probe, because the shell page lives on the
+    // app's own https://localhost origin and a WebView `fetch` to the PC's
+    // plain-HTTP LAN address would be blocked as mixed content (and would need
+    // CORS headers the PC does not send). Calling the plugin explicitly keeps
+    // the request native without patching window.fetch globally — the global
+    // patch buffers every response and would break the streamed chat replies
+    // the /m page relies on.
+    CapacitorHttp: { enabled: false },
+  },
+
   server: {
     // The bundled connect screen runs on a secure local origin, so its
-    // localStorage and web APIs behave like a normal HTTPS page.
+    // localStorage and web APIs behave like a normal HTTPS page. The probe to
+    // the PC does not happen from that origin (see the CapacitorHttp note
+    // above); only the final navigation to <pc>/m leaves the shell.
     androidScheme: 'https',
     // Hosts the WebView may navigate to after the connect screen. Private
     // ranges (LAN), 100.64/10 (Tailscale) and MagicDNS/*.local names are the

@@ -82,6 +82,19 @@
       .status { margin-top: 14px; font-size: 12.5px; line-height: 1.5; min-height: 18px; color: var(--muted); }
       .status.ok { color: var(--ok); }
       .status.bad { color: var(--bad); }
+      .diag {
+        margin: 12px 0 0;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(56, 189, 248, 0.14);
+        background: rgba(3, 9, 20, 0.6);
+        color: #8aa4bb;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
       .hint { margin-top: 18px; font-size: 12px; color: var(--muted); line-height: 1.6; }
       .hint strong { color: #a9c2d8; font-weight: 600; }
       code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: #a9c2d8; }
@@ -124,6 +137,7 @@
         <button id="connect">Connect</button>
         <button id="forget" class="ghost" hidden>Forget this PC</button>
         <div id="status" class="status" role="status" aria-live="polite"></div>
+        <pre id="diag" class="diag" hidden></pre>
 
         <div class="hint">
           Find it on the PC under <strong>Settings → Mobile devices</strong>, or run
@@ -145,6 +159,7 @@
         var button = document.getElementById('connect');
         var forget = document.getElementById('forget');
         var status = document.getElementById('status');
+        var diag = document.getElementById('diag');
 
         function setStatus(text, kind) {
           status.textContent = text || '';
@@ -188,15 +203,91 @@
           window.location.assign(origin + '/m');
         }
 
-        function probe(origin) {
+        // ── Transport ───────────────────────────────────────────────────────
+        // This screen is served from the app's own secure origin
+        // (https://localhost), so a `fetch` from here to a plain-HTTP PC is a
+        // cross-origin request from a secure page. A WebView blocks that twice
+        // over: as mixed content, and — even when mixed content is allowed —
+        // the PC sends no CORS headers. Inside the app the probe therefore runs
+        // through Capacitor's native HTTP plugin, which performs the GET in
+        // Java with no page origin at all. It still follows the app's
+        // network-security config (cleartext allowed, system CAs trusted) and
+        // reports Android's own error text, which is what the diagnostics show.
+        var PROBE_TIMEOUT = 7000;
+
+        function nativeTransport() {
+          var capacitor = window.Capacitor;
+          var plugin = capacitor && capacitor.Plugins && capacitor.Plugins.CapacitorHttp;
+          return plugin && typeof plugin.request === 'function' ? plugin : null;
+        }
+
+        function timeoutError() {
+          var error = new Error('No answer within ' + PROBE_TIMEOUT / 1000 + ' s.');
+          error.edithTimeout = true;
+          return error;
+        }
+
+        // A native call can hang on a network that silently drops packets, so
+        // every probe gets a JS deadline on top of the Java socket timeouts.
+        function withDeadline(promise, ms) {
+          return new Promise(function (resolve, reject) {
+            var timer = setTimeout(function () {
+              reject(timeoutError());
+            }, ms);
+            promise.then(
+              function (value) {
+                clearTimeout(timer);
+                resolve(value);
+              },
+              function (error) {
+                clearTimeout(timer);
+                reject(error);
+              }
+            );
+          });
+        }
+
+        function probeNative(plugin, url) {
+          return withDeadline(
+            plugin.request({
+              url: url,
+              method: 'GET',
+              responseType: 'json',
+              connectTimeout: Math.min(5000, PROBE_TIMEOUT),
+              readTimeout: PROBE_TIMEOUT,
+              headers: { Accept: 'application/json' },
+            }),
+            PROBE_TIMEOUT + 2500
+          ).then(function (response) {
+            return {
+              transport: 'native',
+              status: response && typeof response.status === 'number' ? response.status : 0,
+              data: response ? response.data : null,
+            };
+          });
+        }
+
+        // Fallback for a plain browser tab (no Capacitor bridge). It works only
+        // when the page and the PC share an origin or the PC sends CORS headers.
+        function probeWeb(url) {
           var controller = new AbortController();
           var timer = setTimeout(function () {
             controller.abort();
-          }, 7000);
-          return fetch(origin + '/api/mobile/info', { signal: controller.signal, cache: 'no-store' })
+          }, PROBE_TIMEOUT);
+          return fetch(url, {
+            signal: controller.signal,
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+          })
             .then(function (response) {
-              return response.json().then(function (body) {
-                return { ok: response.ok, body: body || {} };
+              return response.text().then(function (text) {
+                var data = null;
+                try {
+                  data = text ? JSON.parse(text) : null;
+                } catch (error) {
+                  data = text;
+                }
+                return { transport: 'web', status: response.status, data: data };
               });
             })
             .finally(function () {
@@ -204,32 +295,227 @@
             });
         }
 
+        function setDiag(lines) {
+          if (!lines || !lines.length) {
+            diag.textContent = '';
+            diag.hidden = true;
+            return;
+          }
+          diag.textContent = lines.join('\n');
+          diag.hidden = false;
+        }
+
+        function transportLabel(transport) {
+          return transport === 'native'
+            ? 'Capacitor native HTTP (no WebView origin)'
+            : 'WebView fetch (mixed content + CORS apply)';
+        }
+
+        function snippet(value) {
+          if (value === null || value === undefined) return '(empty)';
+          var text = typeof value === 'string' ? value : JSON.stringify(value);
+          text = String(text).replace(/\s+/g, ' ').trim();
+          return text.length > 160 ? text.slice(0, 157) + '…' : text;
+        }
+
+        function httpMessage(status, origin, body) {
+          if (status === 403 && body && /cross-origin/i.test(String(body.error || ''))) {
+            return (
+              'The PC refused a request from another origin (HTTP 403). This app probes natively and sends no '
+              + 'Origin header, so something between the phone and the PC is adding one. Connect straight to the '
+              + 'PC, or use Tailscale Serve instead of a rewriting proxy.'
+            );
+          }
+          if (status === 401 || status === 403) {
+            return 'The PC answered but refused this phone (HTTP ' + status + '). Pair it again from Settings → Mobile devices on the PC.';
+          }
+          if (status === 404) {
+            return 'The PC answered but has no mobile endpoint (HTTP 404) at ' + origin + '. Update E.D.I.T.H. on the PC.';
+          }
+          if (status === 429) {
+            return 'The PC is rate-limiting connection attempts (HTTP 429). Wait a minute and try again.';
+          }
+          if (status >= 500) {
+            return 'The PC answered with a server error (HTTP ' + status + '). Check the E.D.I.T.H. window on the PC for the reason.';
+          }
+          return 'The PC answered with HTTP ' + status + ' instead of the connection info this app needs.';
+        }
+
+        // Turns whatever the WebView or Android threw into something the person
+        // holding the phone can act on, and names the failure class so timeout,
+        // cleartext blocking, refused connections and bad payloads stay distinct.
+        function explain(error, origin, transport) {
+          var raw = '';
+          try {
+            raw = String((error && (error.message || error.errorMessage || error.error)) || error || '');
+          } catch (ignored) {
+            raw = '';
+          }
+          var text = raw.toLowerCase();
+          var secure = window.location && window.location.protocol === 'https:';
+          var plain = /^http:/.test(origin);
+          var timeout = /no answer within|timed out|timeout|etimedout|abort/.test(text);
+
+          if ((error && error.edithTimeout) || timeout) {
+            return {
+              reason: 'timeout',
+              raw: raw,
+              title:
+                'No answer from ' + origin + ' after ' + PROBE_TIMEOUT / 1000 + ' s. Check the PC is on, ' +
+                'E.D.I.T.H. is running, and that the phone and PC are on the same Wi-Fi or VPN.',
+            };
+          }
+          if (text.indexOf('cleartext') >= 0) {
+            return {
+              reason: 'cleartext blocked',
+              raw: raw,
+              title:
+                'Android blocked the plain-HTTP connection to ' + origin + '. This build allows cleartext for ' +
+                'LAN and Tailscale addresses, so reinstall the APK from the latest release and try again.',
+            };
+          }
+          if (text.indexOf('econnrefused') >= 0 || text.indexOf('connection refused') >= 0 || text.indexOf('connect failed') >= 0) {
+            return {
+              reason: 'connection refused',
+              raw: raw,
+              title:
+                'The PC is reachable but nothing is listening on ' + origin + '. Start E.D.I.T.H. on the PC, ' +
+                'or check the port (Settings shows the address it actually uses).',
+            };
+          }
+          if (text.indexOf('unable to resolve') >= 0 || text.indexOf('unknownhost') >= 0 || text.indexOf('name_not_resolved') >= 0) {
+            return {
+              reason: 'dns lookup failed',
+              raw: raw,
+              title:
+                'That address does not resolve to a host. Use the PC\u2019s IPv4 address (run ipconfig), its ' +
+                '100.x.y.z Tailscale address, or a MagicDNS name.',
+            };
+          }
+          if (text.indexOf('unreachable') >= 0 || text.indexOf('no route') >= 0 || text.indexOf('ehostunreach') >= 0 || text.indexOf('enetunreach') >= 0) {
+            return {
+              reason: 'no route to host',
+              raw: raw,
+              title:
+                'The phone cannot route to ' + origin + '. Check both devices are on the same Wi-Fi or VPN, ' +
+                'and that the PC\u2019s firewall allows inbound port 3000.',
+            };
+          }
+          if (text.indexOf('certificate') >= 0 || text.indexOf('ssl') >= 0 || text.indexOf('handshake') >= 0) {
+            return {
+              reason: 'tls rejected',
+              raw: raw,
+              title:
+                'The certificate for ' + origin + ' was not accepted. Use a trusted certificate (Tailscale ' +
+                'Serve issues one), or use the plain http address while on the LAN.',
+            };
+          }
+          if (text.indexOf('json') >= 0) {
+            return {
+              reason: 'invalid response',
+              raw: raw,
+              title:
+                'The PC answered, but not with the connection info this app expects. Update E.D.I.T.H. on ' +
+                'the PC, or check that port 3000 is the E.D.I.T.H. server.',
+            };
+          }
+          if (transport === 'web' && secure && plain) {
+            return {
+              reason: 'mixed content / CORS',
+              raw: raw,
+              title:
+                'The page was blocked from calling ' + origin + ' because it is https and the PC is http, or ' +
+                'the PC sent no CORS header. The app probes natively to avoid this, so reinstall the latest APK.',
+            };
+          }
+          return {
+            reason: 'no answer',
+            raw: raw,
+            title:
+              'No answer from ' + origin + '. Check the PC is on, E.D.I.T.H. is running, and both devices ' +
+              'are on the same network.',
+          };
+        }
+
+        function handleResult(result, origin, url, elapsed) {
+          var body = result.data;
+          if (typeof body === 'string') {
+            try {
+              body = JSON.parse(body);
+            } catch (error) {
+              body = null;
+            }
+          }
+          var status = result.status || 0;
+          var lines = [
+            'transport  ' + transportLabel(result.transport),
+            'target     ' + url,
+            'result     ' + (status ? 'HTTP ' + status : 'no status') + ' \u00b7 ' + elapsed + ' ms',
+          ];
+
+          if (status >= 200 && status < 300 && body && body.app === 'E.D.I.T.H.') {
+            lines.push('server     E.D.I.T.H. ' + (body.version || '?') + ' on ' + (body.hostName || 'unknown host'));
+            setDiag(lines);
+            setStatus('Connected to ' + (body.hostName || 'your PC') + '. Opening \u2026', 'ok');
+            open(origin);
+            return;
+          }
+          if (status) {
+            lines.push('body       ' + snippet(body));
+            setDiag(lines);
+            if (status >= 200 && status < 300) {
+              setStatus(
+                body && typeof body === 'object' && body.app
+                  ? 'Something answered at ' + origin + ' but it is not E.D.I.T.H. Is the server running on that PC?'
+                  : 'The address answered but did not return the connection info this app needs. Is port 3000 the E.D.I.T.H. server?',
+                'bad'
+              );
+            } else {
+              setStatus(httpMessage(status, origin, body), 'bad');
+            }
+            return;
+          }
+          lines.push('body       ' + snippet(body));
+          setDiag(lines);
+          setStatus(
+            'The address answered but did not return the connection info this app needs. Is port 3000 the E.D.I.T.H. server?',
+            'bad'
+          );
+        }
+
+        function handleError(error, origin, url, elapsed, transport) {
+          var info = explain(error, origin, transport);
+          var lines = [
+            'transport  ' + transportLabel(transport),
+            'target     ' + url,
+            'result     ' + info.reason + ' \u00b7 ' + elapsed + ' ms',
+          ];
+          if (info.raw) lines.push('detail     ' + snippet(info.raw));
+          setDiag(lines);
+          setStatus(info.title, 'bad');
+        }
+
         function connect() {
           var origin = normalize(input.value);
           if (!origin) {
+            setDiag([]);
             setStatus('That address does not look right. Try 192.168.1.20:3000.', 'bad');
             return;
           }
+          var url = origin + '/api/mobile/info';
+          var plugin = nativeTransport();
+          var transport = plugin ? 'native' : 'web';
+          var started = Date.now();
           button.disabled = true;
-          setStatus('Looking for ' + origin + ' …');
-          probe(origin)
+          setStatus('Contacting ' + origin + ' \u2026');
+          setDiag(['transport  ' + transportLabel(transport), 'target     ' + url, 'result     waiting \u2026']);
+
+          (plugin ? probeNative(plugin, url) : probeWeb(url))
             .then(function (result) {
-              var body = result.body || {};
-              if (!result.ok || body.app !== 'E.D.I.T.H.') {
-                setStatus(
-                  'Something answered at ' + origin + " but it is not E.D.I.T.H. Is the server running on that PC?",
-                  'bad'
-                );
-                return;
-              }
-              setStatus('Connected to ' + (body.hostName || 'your PC') + '. Opening …', 'ok');
-              open(origin);
+              handleResult(result, origin, url, Date.now() - started);
             })
-            .catch(function () {
-              setStatus(
-                'No answer from ' + origin + '. Check the PC is on, E.D.I.T.H. is running, and both devices are on the same network.',
-                'bad'
-              );
+            .catch(function (error) {
+              handleError(error, origin, url, Date.now() - started, transport);
             })
             .finally(function () {
               button.disabled = false;
