@@ -97,7 +97,7 @@ desktopRouter.post('/desktop/execute', async (req, res) => {
     // Panels act on a deliberate click; consequential operations must still
     // carry `confirm: true` from the interface's confirmation dialog.
     const result = await executeDesktopOp(
-      { userId: ctx, source: 'panel', confirmed: parsed.data.confirm === true },
+      { userId: ctx, source: req.deviceId ? 'mobile' : 'panel', confirmed: parsed.data.confirm === true },
       parsed.data.op,
       parsed.data.args ?? {},
     );

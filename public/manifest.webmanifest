@@ -1,0 +1,23 @@
+{
+  "id": "/m",
+  "name": "E.D.I.T.H. — Personal AI Assistant",
+  "short_name": "E.D.I.T.H.",
+  "description": "Your personal AI operating system: chat, monitor and control your Windows PC from your phone.",
+  "start_url": "/m",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "portrait-primary",
+  "background_color": "#030914",
+  "theme_color": "#030914",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Chat with E.D.I.T.H.", "short_name": "Chat", "url": "/m?tab=chat", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Wake my PC", "short_name": "Wake PC", "url": "/m?tab=home", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

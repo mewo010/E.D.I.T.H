@@ -77,6 +77,101 @@ export function expandClockTime(time: string): string {
   return `${twelve}:${minutes} ${suffix}`;
 }
 
+/**
+ * Acronyms and units that a general-purpose G2P model tends to pronounce as a
+ * word ("cup" for CPU) rather than letter by letter. Spacing the capitals is
+ * the reliable way to get "C P U" from both Kokoro and the system voices.
+ */
+const LETTER_WORDS = new Set([
+  'AI',
+  'API',
+  'APIs',
+  'BIOS',
+  'CLI',
+  'CPU',
+  'CPUs',
+  'CSS',
+  'DNS',
+  'GPU',
+  'GPUs',
+  'HTML',
+  'HTTP',
+  'HTTPS',
+  'IP',
+  'JSON',
+  'LAN',
+  'LLM',
+  'MAC',
+  'OS',
+  'PC',
+  'RAM',
+  'SQL',
+  'SSD',
+  'SSH',
+  'TTS',
+  'UI',
+  'URL',
+  'USB',
+  'VPN',
+  'WAN',
+  'Wi-Fi',
+]);
+
+export function expandTechnical(text: string): string {
+  let out = text;
+  out = out.replace(/\b([A-Z]{2,5})s\b/g, (match, letters: string) =>
+    LETTER_WORDS.has(`${letters}s`) ? `${letters.split('').join(' ')}s` : match,
+  );
+  out = out.replace(/\b([A-Z]{2,5})\b/g, (match) =>
+    LETTER_WORDS.has(match) ? match.split('').join(' ') : match,
+  );
+  out = out.replace(/\bWi\s?Fi\b/gi, 'why fye');
+  return out;
+}
+
+const ORDINALS: Record<string, string> = {
+  '1st': 'first',
+  '2nd': 'second',
+  '3rd': 'third',
+  '4th': 'fourth',
+  '5th': 'fifth',
+  '6th': 'sixth',
+  '7th': 'seventh',
+  '8th': 'eighth',
+  '9th': 'ninth',
+  '10th': 'tenth',
+  '11th': 'eleventh',
+  '12th': 'twelfth',
+};
+
+/** Only small ordinals are spelled out; larger ones read correctly as digits. */
+export function expandOrdinals(text: string): string {
+  return text.replace(/\b(1[0-2]th|[1-9](?:st|nd|rd|th))\b/gi, (match) => {
+    const key = match.toLowerCase();
+    return ORDINALS[key] ?? match;
+  });
+}
+
+/**
+ * File paths are read segment by segment instead of as one unbroken token:
+ * `C:\Users\me\app.ts` becomes "C colon Users me app dot T S".
+ */
+export function expandPaths(text: string): string {
+  // Only tokens that look like paths (a drive or at least one separator
+  // between name segments) are rewritten, so prose is left alone.
+  return text.replace(
+    /(^|[\s("'`])((?:[A-Za-z]:)?[\\/]?[\w.@-]+(?:[\\/][\w.@-]+)+)/g,
+    (_match, prefix: string, path: string) => {
+      const spoken = path
+        .replace(/([A-Za-z]):[\\/]/g, '$1 colon ')
+        .replace(/[\\/]+/g, ' slash ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return `${prefix}${spoken}`;
+    },
+  );
+}
+
 function expandArithmetic(text: string): string {
   return text
     .replace(/(\d)\s*\+\s*(\d)/g, '$1 plus $2')
@@ -126,6 +221,10 @@ export function normalizeForSpeech(text: string, max = 4000): string {
 
   out = out.replace(/\bv(\d+(?:\.\d+){1,3})\b/gi, 'version $1');
   for (const [pattern, replacement] of ABBREVIATIONS) out = out.replace(pattern, replacement);
+  out = expandTechnical(out);
+  out = expandOrdinals(out);
+  out = expandPaths(out);
+  out = out.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ');
 
   out = out.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (match) => expandIsoDate(match));
   out = out.replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g, (match) => expandClockTime(match));
@@ -247,6 +346,87 @@ function splitLongSentence(sentence: string, maxChars: number): string[] {
  * Browser-engine modulation per delivery style. Neural providers receive a
  * proper style profile server-side; this only shapes the fallback voice.
  */
+/**
+ * Delivery profiles for the on-device neural engine. Kotoro exposes speed and
+ * a fixed voice timbre, so a style changes pace, pause length and emphasis
+ * punctuation — never the identity of the voice.
+ */
+export interface LocalStyleProfile {
+  id: VoiceStyle;
+  label: string;
+  speed: number;
+  pauseScale: number;
+  /** True when the style benefits from clearer sentence breaks. */
+  deliberate: boolean;
+}
+
+export const LOCAL_STYLE_PROFILES: Record<VoiceStyle, LocalStyleProfile> = {
+  calm: { id: 'calm', label: 'Calm', speed: 0.97, pauseScale: 1.15, deliberate: false },
+  info: { id: 'info', label: 'Informative', speed: 1, pauseScale: 1, deliberate: false },
+  success: { id: 'success', label: 'Confident', speed: 1.03, pauseScale: 0.85, deliberate: false },
+  warning: { id: 'warning', label: 'Warning', speed: 0.94, pauseScale: 1.3, deliberate: true },
+  urgent: { id: 'urgent', label: 'Urgent', speed: 1.07, pauseScale: 0.7, deliberate: false },
+};
+
+export function localStyle(style: VoiceStyle | undefined): LocalStyleProfile {
+  return LOCAL_STYLE_PROFILES[(style as VoiceStyle) ?? 'calm'] ?? LOCAL_STYLE_PROFILES.calm;
+}
+
+/**
+ * One chunk of the spoken timeline. `pauseAfterMs` is inserted by the audio
+ * scheduler, which is what removes the dead air between generated chunks.
+ */
+export interface SpeechSegment {
+  text: string;
+  pauseAfterMs: number;
+  style: VoiceStyle;
+  speed: number;
+}
+
+export interface SpeechPlanOptions {
+  style?: VoiceStyle;
+  /** Hard cap per generation request; smaller chunks start sooner. */
+  maxChars?: number;
+  /** Base inter-sentence silence in milliseconds. */
+  pauseMs?: number;
+  /** When false the whole reply is one segment. */
+  streaming?: boolean;
+}
+
+/**
+ * Build the exact sequence of generation requests and the silence between
+ * them. Comma/semicolon boundaries become a shorter pause than full stops, so
+ * delivery keeps a natural rhythm instead of a uniform gap between blobs.
+ */
+export function planSpeech(text: string, options: SpeechPlanOptions = {}): SpeechSegment[] {
+  const style = options.style ?? 'calm';
+  const profile = localStyle(style);
+  const pause = Math.max(0, options.pauseMs ?? 140) * profile.pauseScale;
+  const maxChars = Math.max(80, options.maxChars ?? 420);
+  const streaming = options.streaming !== false;
+  const speed = profile.speed;
+
+  const normalized = normalizeForSpeech(text);
+  if (!normalized) return [];
+  if (!streaming) return [{ text: normalized, pauseAfterMs: 0, style, speed }];
+
+  // One generation request per sentence: that is what gives Kokoro natural
+  // sentence pauses instead of long merged paragraphs. Only an oversized
+  // sentence is split further.
+  const pieces = normalized
+    .split(/(?<=[.!?])\s+/)
+    .flatMap((sentence) => (sentence.length > maxChars ? splitForSpeech(sentence, maxChars) : [sentence]))
+    .map((piece) => piece.trim())
+    .filter(Boolean);
+  return pieces.map((piece, index) => {
+    const isLast = index === pieces.length - 1;
+    const endsWithClause = /[,;:]\s*$/.test(piece);
+    const pauseAfter = isLast ? 0 : endsWithClause ? pause * 0.55 : pause;
+    const spoken = profile.deliberate ? piece.replace(/,(\s+)/g, ',$1') : piece;
+    return { text: spoken, pauseAfterMs: Math.round(pauseAfter), style, speed };
+  });
+}
+
 export function browserStyleModulation(style: VoiceStyle): { rate: number; pitch: number; volume: number } {
   switch (style) {
     case 'warning':

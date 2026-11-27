@@ -172,6 +172,62 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_activity_user_time ON activity_logs(user_id, created_at DESC);
     `,
   },
+  {
+    version: 2,
+    name: 'mobile_companion',
+    up: `
+      CREATE TABLE IF NOT EXISTS mobile_pairings (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'pending',
+        code_hash TEXT NOT NULL UNIQUE,
+        secret_hash TEXT NOT NULL UNIQUE,
+        device_name TEXT,
+        device_platform TEXT,
+        host_name TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        scanned_at TEXT,
+        approved_at TEXT,
+        consumed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pairings_status ON mobile_pairings(status, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS mobile_devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '',
+        token_hash TEXT NOT NULL UNIQUE,
+        scope TEXT NOT NULL DEFAULT 'control',
+        pair_id TEXT REFERENCES mobile_pairings(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_devices_token ON mobile_devices(token_hash);
+
+      CREATE TABLE IF NOT EXISTS mobile_audit (
+        id TEXT PRIMARY KEY,
+        event TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        device_id TEXT,
+        ip TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_mobile_audit_time ON mobile_audit(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS mobile_notifications (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        read_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_mobile_notifications_time ON mobile_notifications(created_at DESC);
+    `,
+  },
 ];
 
 export function migrate(): void {

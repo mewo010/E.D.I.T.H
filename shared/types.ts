@@ -121,7 +121,12 @@ export interface AiStatus {
   usingEnvKey: boolean;
 }
 
-export type VoiceEngine = 'auto' | 'neural' | 'browser';
+/**
+ * `local` is the primary engine: on-device neural speech (Kokoro, WASM/CPU).
+ * `auto` prefers it once its model is installed, then a configured legacy
+ * provider, then the system voice.
+ */
+export type VoiceEngine = 'auto' | 'local' | 'neural' | 'browser';
 
 /** Neural text-to-speech providers. Groq performs no speech synthesis. */
 export type NeuralVoiceProvider = 'openai' | 'elevenlabs';
@@ -142,6 +147,14 @@ export interface VoicePrefs {
   engine: VoiceEngine;
   provider: NeuralVoiceProvider;
   neuralVoiceId: string | null;
+  /** Kokoro voice id for the local neural engine (British voices by default). */
+  localVoice: string;
+  /** Local model variant; only the quantised Kokoro 82M build is supported. */
+  localModel: string;
+  /** Set by the client once the model files are cached for offline use. */
+  localInstalled: boolean;
+  /** Extra silence inserted between spoken sentences, in milliseconds. */
+  pauseMs: number;
   style: VoiceStyle;
   /** Synthesise sentence by sentence and start playback before the reply ends. */
   streamChunks: boolean;
@@ -180,11 +193,35 @@ export interface VoiceProviderState {
   voices: NeuralVoice[];
 }
 
+export interface LocalVoiceInfo {
+  id: string;
+  name: string;
+  accent: string;
+  gender: 'male' | 'female';
+  description: string;
+}
+
+export interface LocalVoiceEngine {
+  /** Engine id reported to the UI and stored in preferences. */
+  id: 'kokoro';
+  name: string;
+  model: string;
+  /** Download size of the quantised model, in bytes. */
+  downloadBytes: number;
+  requiresDownload: true;
+  supportsOffline: true;
+  runsOn: 'cpu';
+  license: string;
+  voices: LocalVoiceInfo[];
+  detail: string;
+}
+
 export interface VoiceStatus {
   /** Which engine actually speaks now, given the saved preferences and keys. */
-  activeEngine: 'neural' | 'browser';
+  activeEngine: 'local' | 'neural' | 'browser';
   activeProvider: NeuralVoiceProvider | null;
   providers: VoiceProviderState[];
+  local: LocalVoiceEngine;
   styles: VoiceStyle[];
 }
 
@@ -229,12 +266,31 @@ export interface DesktopPrefs {
   clipboardHistoryEnabled: boolean;
 }
 
+export interface MobilePrefs {
+  /** Allow paired phones that arrive from a non-loopback address. */
+  enabled: boolean;
+  /** Wake-on-LAN target, checked and normalised by the server. */
+  wolMac: string | null;
+  wolBroadcast: string | null;
+  wolPort: number;
+  wolTimeoutMs: number;
+  /** Always-on relay that can broadcast on the home network. */
+  wolRelayUrl: string | null;
+  /** Health endpoint polled by the phone to confirm the PC actually woke. */
+  pcHealthUrl: string | null;
+  quickActions: string[];
+  notifyOnStartup: boolean;
+  /** Mirrors the Windows Run-key autostart entry; the native layer owns the truth. */
+  startupEnabled: boolean;
+}
+
 export interface CollectPrefs {
   general: GeneralPrefs;
   ai: AiPrefs;
   voice: VoicePrefs;
   memory: MemoryPrefs;
   desktop: DesktopPrefs;
+  mobile: MobilePrefs;
 }
 
 export interface IntegrationState {

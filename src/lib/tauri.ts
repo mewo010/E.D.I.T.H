@@ -45,3 +45,28 @@ export interface NativeDesktopInfo {
   emergencyStopped: boolean;
   capabilities: string[];
 }
+
+export interface NativeStartupState {
+  supported: boolean;
+  enabled: boolean;
+  command: string;
+}
+
+/** Read the real Windows Run-key state (never guessed in the browser). */
+export async function nativeStartupStatus(): Promise<NativeStartupState> {
+  if (!isTauriHost()) {
+    return { supported: false, enabled: false, command: '' };
+  }
+  return invokeNative<NativeStartupState>('startup_status');
+}
+
+/**
+ * Enable or disable launching E.D.I.T.H. at Windows sign-in. This writes a
+ * visible HKCU Run entry; it installs no service and hides nothing.
+ */
+export async function nativeStartupSet(enabled: boolean): Promise<NativeStartupState> {
+  if (!isTauriHost()) {
+    throw new Error('Starting with Windows requires the E.D.I.T.H. desktop application.');
+  }
+  return invokeNative<NativeStartupState>('startup_set', { enabled });
+}

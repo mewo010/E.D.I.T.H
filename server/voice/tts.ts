@@ -16,6 +16,7 @@ import { credentialInfo, getPrefs, resolveApiKey } from '../settings.js';
 import { redact } from '../config.js';
 import type {
   CollectPrefs,
+  LocalVoiceEngine,
   NeuralVoice,
   NeuralVoiceProvider,
   VoiceProviderState,
@@ -31,6 +32,31 @@ export const ELEVENLABS_TTS_MODEL = process.env.ELEVENLABS_TTS_MODEL || 'eleven_
 /** ElevenLabs premade "Daniel" — deep, British, male. Overridable by env. */
 export const ELEVENLABS_DEFAULT_VOICE = process.env.ELEVENLABS_VOICE_ID || 'onwK4e9ZLuTAKqWW03F9';
 export const OPENAI_DEFAULT_VOICE = process.env.OPENAI_VOICE || 'onyx';
+
+/**
+ * The primary engine: Kokoro 82M, quantised, running on the machine's CPU in
+ * the renderer. No key, no subscription, offline after the one-time download.
+ * The catalogue lives here so both the API and the settings panel agree.
+ */
+export const LOCAL_VOICE_ENGINE: LocalVoiceEngine = {
+  id: 'kokoro',
+  name: 'Kokoro (on-device neural)',
+  model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+  downloadBytes: 92 * 1024 * 1024,
+  requiresDownload: true,
+  supportsOffline: true,
+  runsOn: 'cpu',
+  license: 'Apache-2.0 (model and engine)',
+  detail:
+    'Runs in the app with WebAssembly. Downloads once (~92 MB), then speaks offline with no API key and no account.',
+  voices: [
+    { id: 'bm_george', name: 'George', accent: 'British English', gender: 'male', description: 'Deep, calm British male — the default assistant voice.' },
+    { id: 'bm_fable', name: 'Fable', accent: 'British English', gender: 'male', description: 'British male, lighter and more conversational.' },
+    { id: 'bm_lewis', name: 'Lewis', accent: 'British English', gender: 'male', description: 'British male, darker and slower.' },
+    { id: 'bf_emma', name: 'Emma', accent: 'British English', gender: 'female', description: 'British female, clear and composed.' },
+    { id: 'bf_isabella', name: 'Isabella', accent: 'British English', gender: 'female', description: 'British female, softer and warmer.' },
+  ],
+};
 
 /** Provider limits; the client chunks well below this. */
 export const MAX_TTS_CHARS = 2000;
@@ -409,7 +435,10 @@ export async function testVoiceProvider(
  * provider when configured, the other one if it is, otherwise none.
  */
 export function resolveNeuralProvider(prefs: CollectPrefs, userId?: string): NeuralVoiceProvider | null {
-  if (prefs.voice.engine === 'browser') return null;
+  // Local and system engines never touch a paid provider, even when a legacy
+  // key happens to be stored.
+  if (prefs.voice.engine === 'browser' || prefs.voice.engine === 'local') return null;
+  if (prefs.voice.engine === 'auto') return null;
   const preferred = prefs.voice.provider;
   const other: NeuralVoiceProvider = preferred === 'openai' ? 'elevenlabs' : 'openai';
   if (credentialInfo(apiKeyName(preferred), userId).configured) return preferred;
@@ -438,6 +467,7 @@ export function voiceStatus(userId?: string): VoiceStatus {
     activeEngine: activeProvider ? 'neural' : 'browser',
     activeProvider,
     providers: [build('elevenlabs'), build('openai')],
+    local: LOCAL_VOICE_ENGINE,
     styles: ['calm', 'info', 'success', 'warning', 'urgent'],
   };
 }

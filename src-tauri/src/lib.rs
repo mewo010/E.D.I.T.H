@@ -28,6 +28,7 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 mod desktop;
+mod startup;
 
 const APP_ORIGIN: &str = "http://127.0.0.1:3000";
 const HEALTH_ADDRESS: &str = "127.0.0.1:3000";
@@ -94,7 +95,10 @@ fn spawn_sidecar(
         .sidecar(SIDECAR_NAME)
         .map_err(|error| format!("The bundled server executable was not found: {error}"))?
         .env("NODE_ENV", "production")
-        .env("HOST", "127.0.0.1")
+        // Bind on all interfaces so a paired phone can reach the server over
+        // the home network or Tailscale. Off-machine requests are rejected by
+        // the server unless they present a paired device token.
+        .env("HOST", "0.0.0.0")
         .env("PORT", "3000")
         .env("EDITH_DATA_DIR", data_dir.to_string_lossy().to_string())
         .env("EDITH_STATIC_DIR", static_dir.to_string_lossy().to_string())
@@ -261,7 +265,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             desktop::desktop_execute,
-            desktop::desktop_info
+            desktop::desktop_info,
+            startup::startup_status,
+            startup::startup_set
         ])
         .setup(|app| {
             let handle = app.handle().clone();

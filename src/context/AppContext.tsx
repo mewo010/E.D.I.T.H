@@ -8,6 +8,7 @@ import type {
   DesktopPrefs,
   GeneralPrefs,
   MemoryPrefs,
+  MobilePrefs,
   SystemStatus,
   VoicePrefs,
   VoiceStyle,
@@ -19,6 +20,7 @@ export interface PrefsPatch {
   voice?: Partial<VoicePrefs>;
   memory?: Partial<MemoryPrefs>;
   desktop?: Partial<DesktopPrefs>;
+  mobile?: Partial<MobilePrefs>;
 }
 
 export type ToastKind = 'info' | 'success' | 'error';
@@ -131,6 +133,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           voice: { ...current.prefs.voice, ...(patch.voice ?? {}) },
           memory: { ...current.prefs.memory, ...(patch.memory ?? {}) },
           desktop: { ...current.prefs.desktop, ...(patch.desktop ?? {}) },
+          mobile: { ...current.prefs.mobile, ...(patch.mobile ?? {}) },
         };
         return { ...current, prefs: merged };
       });

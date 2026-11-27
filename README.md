@@ -38,8 +38,14 @@ E.D.I.T.H. is a working application, not a mockup: a React + TypeScript client, 
 | Voice input, spoken replies and hands-free live voice conversation | ✅ Chromium browsers |
 | Local wake word (“hey E.D.I.T.H.” or a built-in keyword), no audio uploaded | ✅ on-device Porcupine WASM; needs a Picovoice key + keyword model |
 | Push-to-talk shortcut, mute, hands-free return, interruption | ✅ global shortcut + header state |
-| Neural cinematic voice (ElevenLabs / OpenAI), styles, streaming, interruption | ✅ when a voice key is configured |
+| On-device neural voice (Kokoro 82M, British English) — no key, offline after download | ✅ primary engine; runs in the app on CPU |
+| Optional legacy cloud voice (ElevenLabs / OpenAI) | ✅ only if you add a key; never required |
+| Android PWA: install, dashboard, chat, control, screenshots, notifications | ✅ built; verified in a desktop browser, not on Android hardware here |
+| Phone pairing: QR + manual code, desktop approval, revocation, audit | ✅ server flow covered by tests |
+| Wake-on-LAN with relay support and honest online detection | ✅ packet + relay implemented; BIOS/adapter setup is yours |
+| Start E.D.I.T.H. with Windows (visible HKCU Run entry) | ✅ native toggle; needs the Windows build |
 | Windows PC control: apps, windows, files, clipboard, screen, system | ✅ native Tauri layer + permission registry; see the honest scope below |
+| Phone-to-PC control with the same permissions, approvals and emergency stop | ✅ reuses the registry through a paired device token |
 | Browser speech synthesis fallback with British-English preference | ✅ always available |
 | Memory: create/edit/delete/search/pin/categories, prompt injection | ✅ credentials refused |
 | Tasks, reminders, notes, projects (full CRUD, persistence) | ✅ |
@@ -50,7 +56,7 @@ E.D.I.T.H. is a working application, not a mockup: a React + TypeScript client, 
 | Settings: general, AI, voice, memory, integrations, security | ✅ persisted |
 | Sessions, rate limiting, CSP, same-origin guards, input validation | ✅ |
 | Self-contained Windows desktop build (Tauri + bundled Node sidecar) | ✅ sidecar packaged + smoke-tested; installer built by CI |
-| Tests | ✅ 66 passing (`npm test`) |
+| Tests | ✅ 79 passing (`npm test`) |
 
 ## Quick start
 
@@ -140,6 +146,55 @@ Groq produces text, not audio, so the neural engine needs its own provider. `aut
 
 Wake detection is gated behind a key and model on purpose: without them the panel says exactly what is missing instead of showing a fake “listening” badge. The Picovoice access key is a **client key by design** (Picovoice's own deployment model) and is delivered only to the authenticated app over same-origin HTTP; it is stored encrypted like every other credential.
 
+## Local neural voice (Phase 05)
+
+**No ElevenLabs or OpenAI key is required.** The default engine is Kokoro 82M — an open Apache-2.0 neural TTS model — running on this machine through WebAssembly on the CPU.
+
+### Why Kokoro
+
+| Engine | British male quality | CPU / RAM | Deployment | Verdict |
+| --- | --- | --- | --- | --- |
+| **Kokoro 82M (q8, ONNX)** | Strong, natural British voices (`bm_george`, `bm_fable`, `bm_lewis`) | Runs on CPU; quantised model ~92 MB, no GPU | WebAssembly in the app, cached after one download | **Chosen** — best quality/complexity ratio and works offline |
+| Piper | Good, but more synthetic prosody; British male options are limited | Very fast, small | Native binary + separate voice files per OS | Rejected as the default: another native sidecar and weaker naturalness |
+| Cloud neural (ElevenLabs/OpenAI) | Excellent | None local | API key + per-character billing | Kept as **optional legacy**, never required |
+
+The model is downloaded once from Hugging Face (CSP allows only that host), then served from the browser cache: after installation the engine synthesises **offline**, with no account and no key.
+
+### Architecture
+
+1. **Local neural** (`src/lib/tts/localVoice.ts`) — primary; Kokoro via `kokoro-js` and ONNX Runtime WASM.
+2. **System voice** — `speechSynthesis`, always available as the honest fallback.
+3. **Legacy cloud** — optional; the key stays on the server and the browser receives audio only.
+
+The active engine and voice are reported in Settings and in the chat footer after every utterance. A failure never silently changes voice: it names the engine that spoke instead.
+
+### Delivery
+
+- **Styles** — Calm, Informative, Confident, Warning, Urgent. Each changes speed, pause length and sentence separation (`LOCAL_STYLE_PROFILES`); the voice identity is fixed by the selected model, so a style never turns into a different character.
+- **Text preparation** — Markdown, code fences, tables and URLs are removed/summarised; acronyms (`CPU`, `API`, `SSH`, `JSON`…) are spelled as letters; ordinals, units, percentages, currency, dates, clock times, versions, arithmetic, Windows/Unix paths and file extensions are normalised before synthesis.
+- **Pauses** — each sentence is one generation request with an explicit gap (configurable 0–500 ms, styles scale it). Silence is inserted by the scheduler, not guessed at playback.
+- **Gapless playback** — every chunk is scheduled on a single `AudioContext` clock at `previous end + pause` (`src/lib/tts/player.ts`). No `<audio>` reload gap, no click, and interruption stops all scheduled sources immediately.
+- **Truncation and interruption** — stopping (or speaking over it) closes the context, aborts server streaming for the legacy engines and keeps whatever text had already arrived.
+
+### Setup
+
+**Settings → Voice → On-device neural voice → Download & install model**, then choose a British voice and press **Test local voice**. The first download is ~92 MB; it is cached by the browser and reused on later launches. Nothing is written into the repository or into `data/`.
+
+### Manual listening test
+
+Run with headphones or good speakers and say each line (use **Settings → Voice → Test** or the chat):
+
+1. “Good evening, Operator. All systems are nominal.” — deep British male, calm, no robotic edge.
+2. “The CPU is at eighteen percent, and 12.4 gigabytes of RAM are in use.” — “C P U”, “percent”, “gigabytes” read correctly.
+3. “I have prepared your development workspace at C colon Users operator Projects.” — path read segment by segment, no slurred letters.
+4. “Your meeting is on 26 November 2026 at 2:05 pm.” — date and time in British order.
+5. “Run the deployment with version 1.0.3, then verify the API over SSH.” — acronyms as letters, version as “one point oh three”.
+6. A four-sentence answer in **Informative**, then **Urgent** — the timbre must be identical; only pace and pauses change.
+7. Interrupt a long reply by pressing push-to-talk mid-sentence — audio must stop instantly and not resume.
+8. Switch to **System voice**, then back — the app must report which engine spoke each time.
+
+Record: voice used (`bm_george` by default), subjective naturalness (1–5), any mispronunciations, time to first audio, and CPU/RAM during playback (Task Manager → Details). A browser test page cannot run here; this protocol is the verification step on the target machine.
+
 ## Memory and approvals
 
 - Four categories (preference, fact, project, goal), pinned entries, search, and injection into the system prompt up to a configurable limit.
@@ -208,6 +263,57 @@ The AI reaches these through seven tools (`desktop_apps`, `desktop_windows`, `de
 **Paths.** Reads and writes are limited to the operator’s Desktop, Documents, Downloads, Pictures, Projects and any folder explicitly approved in Settings. Every request is rejected if it is relative, contains `..`, is a UNC share or device path, sits in a protected system directory (`C:\Windows`, `Program Files`, …) or touches credential stores (`.ssh`, browser `Login Data`, …). Both the requested path and its real (symlink-resolved) target must be inside an approved root, and nothing is overwritten or deleted without an explicit flag plus approval.
 
 **Shared machine.** The bundled server runs on the same Windows machine as the native layer. File operations execute in the server process; everything that needs Win32 (apps, windows, clipboard, screen, battery, processes, volume) goes through the Tauri command. In a browser preview without the shell, file tools still work and the native panels say “desktop app required” instead of simulating.
+
+## Android companion (Phase 05)
+
+A mobile-first PWA at **`/m`** with its own shell — dashboard, chat, PC control, screen viewer and connection settings — not the desktop layout squeezed onto a phone.
+
+### Install on Android
+
+1. Make the PC reachable from the phone (same Wi-Fi, or Tailscale below).
+2. Open Chrome at `http://<pc-ip>:3000/m`.
+3. Chrome menu → **Install app** (or **Add to Home screen**). It opens standalone, with the E.D.I.T.H. icon and splash colour.
+4. Pair it (next section).
+
+The app has a service worker: the shell opens instantly and shows a real “offline” screen instead of the browser error page. API data is never cached.
+
+### QR pairing
+
+On the PC: **Settings → Mobile devices → Pair a phone**. A QR code and an 8-character manual code appear, valid for **3 minutes**. On the phone: **Scan QR code** (Chrome's `BarcodeDetector`) or type the code. The desktop shows the requesting device and waits for **Approve** — scanning alone grants nothing. On approval the phone redeems the offer once and receives a device token.
+
+- Tokens are opaque, stored only as SHA-256 hashes, expire after 90 days, go stale after 30 days idle, and are revoked from the same panel.
+- The QR secret is single-use and the offer is consumed atomically, so a replayed code fails.
+- The phone stores the token in `localStorage` bound to the origin that issued it. A PWA cannot use the Android Keystore, so this is a revocable bearer token, not a hardware-backed key — revoke it if the phone is lost.
+- Pairing, approval, connection and revocation events are written to `mobile_audit` and shown in the app.
+
+### Home Wi-Fi
+
+Use the addresses listed under **Settings → Mobile devices** (`http://192.168.x.x:3000/m`). DHCP moves addresses, so if the phone cannot connect after a router reboot, check the current address and open the app there. The app reconnects on its own after Wi-Fi drops and shows an offline banner meanwhile.
+
+### Remote access with Tailscale
+
+1. Install Tailscale on the PC and the phone, signed into the same tailnet.
+2. Copy the PC's `100.x.y.z` address.
+3. Open `http://100.x.y.z:3000/m` on the phone and pair once.
+
+No port forwarding and no public tunnel: the server binds all interfaces but **rejects every off-machine request that lacks a paired device token**. A VPN changes the address, never the permission model. Requests arriving from another address cannot even mint a browser session.
+
+### Wake-on-LAN
+
+Set the PC's MAC address and a health URL in **Settings → Mobile devices**; optionally point at a relay.
+
+- **Relay (recommended):** run `npm run wol:relay` (or `node scripts/wol-relay.mjs`) on an always-on device on the same LAN, with `WOL_RELAY_TOKEN`, and paste its URL and token into the settings.
+- **Without a relay:** the PC can only send the packet itself, which cannot wake a powered-down machine. The UI says exactly that.
+- After sending, the phone polls the health URL with a no-CORS request until the configured timeout. It reports *sent*, *online* or *timeout* — a sent packet is never reported as a started PC.
+- Prerequisites: BIOS/UEFI wake-on-LAN, adapter “allow this device to wake the computer”, and Windows **Fast Startup disabled**. A VPN carries no broadcast, so remote wake requires the relay.
+
+### Windows startup
+
+**Settings → Mobile devices → Windows startup** writes one visible `HKCU\…\Run` value pointing at the installed app. It is not a service, nothing is hidden, and the toggle deletes it. When the server starts it records `pc_online` and notifies paired phones.
+
+### Notifications
+
+Alerts are raised by the running PWA through its service worker: pairing requests, approvals, PC startup, connection changes, task and reminder events. Delivery while the app is closed would need a push service or a native wrapper; this build deliberately adds neither and says so in the UI.
 
 ### Releasing installers to GitHub Releases
 
@@ -287,6 +393,15 @@ Back up `data/` to preserve conversations, memory and tasks. Delete the database
 | POST | `/api/desktop/emergency-stop` · `/clear` | Sticky kill switch |
 | GET | `/api/desktop/screenshots/:id` | Preview a capture from this session |
 | GET | `/api/voice/wake` · POST/DELETE `/voice/wake/keyword` | Wake-word engine status, key delivery and custom model |
+| GET | `/api/mobile/info` | Public desktop identity used by the pairing screen |
+| POST | `/api/mobile/pairing/prepare` · `/complete` | Phone side of the pairing handshake (rate-limited, single use) |
+| POST | `/api/mobile/pairing` · GET `/current` · POST `/:id/approve` · `/:id/deny` | Desktop side: create offer (QR + code), approve or refuse |
+| GET/DELETE | `/api/mobile/devices[/:id]` | Paired devices and revocation |
+| GET | `/api/mobile/status` · `/connection` · `/notifications` · `/audit` | Live PC state, transport class, alerts and pairing audit |
+| POST | `/api/mobile/wake` | Send a magic packet (direct or through the relay); never claims success |
+| GET | `/api/mobile/screenshot` | Authenticated capture returned as a data URL |
+| GET/PUT | `/api/mobile/settings` | Wake-on-LAN, quick actions, startup and notification preferences |
+| GET | `/api/mobile/relay-info` | LAN addresses and relay hint for setup |
 | POST | `/api/developer/stream` | Developer workspace stream |
 | GET/DELETE | `/api/sessions[/:id]` | Session review/revocation |
 
@@ -301,17 +416,21 @@ server/          Express app, migrations, repos, AI service, tools, routes
 shared/types.ts  DTOs shared by client and server
 src/             React client (pages, components, hooks, context, api client)
 src-tauri/       Tauri v2 desktop shell, config and icons
-tests/           node:test suites (calculator, crypto/validation, repo, tools)
-scripts/         icon generator · version sync · sidecar packager (pkg)
+tests/           node:test suites (calculator, crypto/validation, repo, tools,
+                 speech, desktop, mobile pairing, Wake-on-LAN, connection)
+scripts/         icon/PWA generator · version sync · sidecar packager · WOL relay
+public/          manifest.webmanifest · sw.js · PWA icon set
 ```
 
 ## Testing
 
 ```bash
 npm run typecheck   # strict TS across client + server
-npm test            # 66 tests: calculator, encryption, redaction, secret
-                    # detection, repos, tools, speech, desktop policy +
-                    # file safeguards, permissions, voice state machine
+npm test            # 79 tests: calculator, encryption, redaction, secret
+                    # detection, repos, tools, speech + local voice planning,
+                    # desktop policy + file safeguards, permissions, voice
+                    # state machine, device pairing, WOL packets, connection
+                    # classification and the quick-action catalogue
 npm run build       # production bundle
 npm run sidecar:build  # package the desktop server; run it with
                        #   EDITH_DATA_DIR=/tmp/edith EDITH_STATIC_DIR=$PWD/dist \
@@ -321,6 +440,15 @@ npm run sidecar:build  # package the desktop server; run it with
 The test suites run against temporary SQLite files and never touch `data/edith.db`.
 
 ## Known limitations
+
+- **No Android hardware, microphone or Windows machine was available in this build environment.** The mobile PWA, service worker and pairing server flow are implemented and covered by automated tests; the UI was exercised in a desktop Chromium browser at a phone viewport, not installed on Android. Android installation, QR scanning, microphone permission, notifications, Wi-Fi/VPN switching and reconnection remain to be verified on a phone.
+- **Tailscale was not installed here**, so the VPN path is documented and enforced (off-machine requests need a paired token) but not exercised over a real tailnet. Wake-on-LAN was verified at the packet level (byte-exact magic packet, relay endpoint) and by sending a real UDP broadcast on this network; actual BIOS/adapter wake behaviour needs the target PC.
+- **The Windows startup toggle and the Win32 native operations were not run on Windows.** The Rust additions type-check for the Windows target; the registry entry and startup-to-phone notification need the installed app.
+- **The local voice was not listened to in this environment** (no audio device in the sandbox). Normalisation, planning, style profiles, packaging and the offline model path are tested; naturalness, first-audio latency and CPU load must be measured with the manual listening test above.
+- Notifications are raised by the running PWA. A closed app would require a push service or a native wrapper; neither is included, and no third-party service was added.
+- Remote screenshots are returned as PNG data URLs, so each capture is memory- and bandwidth-heavy on a slow link; single-monitor capture is recommended. There is no remote-desktop streaming or remote input by design.
+- The phone token is stored in `localStorage` (revocable, hashed server-side). Android Keystore-backed storage would need a native wrapper.
+- Browser speech *recognition* still uses the platform service; the wake word and the neural voice are the local parts.
 
 - **No real Groq completion was executed in this build environment** (no user API key present). Streaming, retries, error mapping and tool calling are implemented against the documented OpenAI-compatible API and default to `openai/gpt-oss-120b`, but were verified by typecheck/tests and rejected-key paths, not by a live completion. The connection test in Settings → AI is the first thing to run with your key.
 - Temporary Groq failures (429/500/502/503/504 and network errors) are retried up to 3 times with exponential backoff and `Retry-After` support. Permanent failures (400/401/403/404) are returned immediately, with 413 (context too large) reported as its own message.

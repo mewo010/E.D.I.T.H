@@ -23,6 +23,7 @@ import {
   Mic,
   Monitor,
   Plug,
+  Smartphone,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -33,7 +34,9 @@ import {
 } from 'lucide-react';
 import { Chip, Field, Panel, SavedFlash, Spinner, StatusDot, Toggle } from '../components/ui';
 import { VoiceActivationSettings } from '../components/VoiceActivationSettings';
+import { LocalVoiceSettings } from '../components/LocalVoiceSettings';
 import { DesktopSettings } from '../components/DesktopSettings';
+import { MobileDevicesSettings } from '../components/MobileDevicesSettings';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { formatDateTime, relativeTime } from '../lib/format';
@@ -43,6 +46,7 @@ const SECTIONS = [
   { id: 'ai', label: 'AI Engine', icon: Sparkles },
   { id: 'voice', label: 'Voice', icon: Mic },
   { id: 'desktop', label: 'Desktop', icon: Monitor },
+  { id: 'mobile', label: 'Mobile devices', icon: Smartphone },
   { id: 'memory', label: 'Memory', icon: Brain },
   { id: 'integrations', label: 'Integrations', icon: Plug },
   { id: 'security', label: 'Security', icon: ShieldCheck },
@@ -549,10 +553,11 @@ export default function Settings() {
               <div className="space-y-4 p-4">
                 <div>
                   <p className="mb-2 font-tech text-[11px] uppercase tracking-[0.16em] text-muted">Speech engine</p>
-                  <div className="grid gap-2 sm:grid-cols-3">
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                     {([
-                      { id: 'auto', title: 'Auto', text: 'Neural when a provider key exists, otherwise the system voice.' },
-                      { id: 'neural', title: 'Neural', text: 'Always use the selected cloud provider. Falls back if it fails.' },
+                      { id: 'auto', title: 'Auto', text: 'Downloaded local model first, then a legacy provider, then the system voice.' },
+                      { id: 'local', title: 'Local neural', text: 'Kokoro on this device. No key, works offline after the model download.' },
+                      { id: 'neural', title: 'Legacy neural', text: 'Optional cloud provider (OpenAI/ElevenLabs). Never required.' },
                       { id: 'browser', title: 'System voice', text: 'Offline browser/OS speech. No audio leaves this machine.' },
                     ] as const).map((option) => (
                       <button
@@ -639,9 +644,12 @@ export default function Settings() {
                   );
                 })}
                 <p className="rounded border border-cyan/10 bg-abyss/60 px-2.5 py-2 text-[10.5px] leading-snug text-muted/70">
-                  Groq generates text, not speech, so a neural voice needs its own provider. Keys are encrypted with AES-256-GCM
-                  on the server; the browser only ever receives audio. Without a key, E.D.I.T.H. uses the browser voice below.
+                  The local engine above needs no key and is the recommended voice. These legacy providers are optional: Groq
+                  generates text, not speech, so a cloud voice would need its own paid key. Stored keys are encrypted with
+                  AES-256-GCM on the server; the browser only ever receives audio.
                 </p>
+                <LocalVoiceSettings voicePrefs={voicePrefs} setVoicePrefs={setVoicePrefs} />
+
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div className="rounded-lg border border-cyan/10 bg-cyan/[0.03] px-3 py-2">
                     <p className="flex items-center gap-1.5 text-[11.5px] text-ink">
@@ -795,7 +803,8 @@ export default function Settings() {
                 )}
                 <p className="rounded border border-cyan/10 bg-abyss/60 px-2.5 py-2 text-[10.5px] leading-snug text-muted/70">
                   <Languages size={11} className="mr-1 inline" />
-                  Engine in use: {voice.engineInUse ?? 'idle'} · {voice.neuralReady ? 'neural provider available' : 'system voice only'}.
+                  Engine in use: {voice.engineLabel ?? 'idle'} · local model {voice.local.installed ? 'installed' : 'not installed'}
+                  {voice.neuralReady ? ' · legacy provider available' : ''}.
                   E.D.I.T.H. does not listen in the background: recognition starts only on an explicit action and stops when it ends.
                   Save before testing so the preview uses the same settings as chat.
                 </p>
@@ -820,6 +829,9 @@ export default function Settings() {
 
           {/* ── DESKTOP ── */}
           {section === 'desktop' && <DesktopSettings />}
+
+          {/* ── MOBILE COMPANION ── */}
+          {section === 'mobile' && <MobileDevicesSettings />}
 
           {/* ── MEMORY ── */}
           {section === 'memory' && memory && (

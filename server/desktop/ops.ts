@@ -32,7 +32,7 @@ import type {
 
 export interface DesktopContext {
   userId: string;
-  source: 'chat' | 'panel' | 'voice';
+  source: 'chat' | 'panel' | 'voice' | 'mobile';
   /** True when a human approved this exact call. */
   confirmed?: boolean;
 }

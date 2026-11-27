@@ -3,17 +3,29 @@
  *
  * Recognition: browser Web Speech API (Chromium only, no background listening).
  *
- * Synthesis: a provider-aware engine. Saved preferences choose between a
- * neural provider (OpenAI speech or ElevenLabs, synthesised server-side so the
- * key never reaches the browser) and the local browser voice. Replies are
- * normalised for speech, split into sentence chunks, and streamed: the next
- * chunk is fetched while the current one plays, so speech starts long before
- * the whole answer exists and can be interrupted instantly.
+ * Synthesis is provider-based, with the on-device neural engine first:
+ *  1. `local`  — Kokoro 82M via WebAssembly, on this machine, no key, offline
+ *                after the one-time model download. This is the default.
+ *  2. `neural` — optional legacy OpenAI/ElevenLabs keys, synthesised
+ *                server-side (the browser never sees the key).
+ *  3. `browser`— the operating system's own speech synthesis, always present.
+ *
+ * Replies are normalised for speech, planned into sentence segments with
+ * explicit pauses, and scheduled on one audio clock so chunk joins are
+ * seamless. Every failure reports which engine actually spoke.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SpeechChunk } from '../lib/api';
 import { speakChunk } from '../lib/api';
-import { browserStyleModulation, normalizeForSpeech, pickBrowserVoice, splitForSpeech } from '@shared/speech';
+import {
+  browserStyleModulation,
+  localStyle,
+  normalizeForSpeech,
+  pickBrowserVoice,
+  planSpeech,
+} from '@shared/speech';
+import { localVoiceName, subscribeLocalVoice, synthesizeLocal, type LocalVoiceState } from '../lib/tts/localVoice';
+import { speechPlayer } from '../lib/tts/player';
 import type { VoicePrefs, VoiceStyle } from '@shared/types';
 
 // Minimal typings for the vendor-prefixed Web Speech API.
@@ -189,14 +201,19 @@ export function speechFriendly(text: string): string {
   return normalizeForSpeech(text);
 }
 
+export type ActiveEngine = 'local' | 'neural' | 'browser';
+
 export interface SynthesisState {
-  /** Any engine can speak (browser voice or a configured neural provider). */
+  /** Any engine can speak (local, neural or system). */
   supported: boolean;
   browserSupported: boolean;
-  /** At least one neural provider has a key on the server. */
+  /** At least one legacy neural provider has a key on the server. */
   neuralReady: boolean;
+  localSupported: boolean;
+  local: LocalVoiceState;
   /** Engine used by the most recent utterance. */
-  engineInUse: 'neural' | 'browser' | null;
+  engineInUse: ActiveEngine | null;
+  engineLabel: string | null;
   voices: SpeechSynthesisVoice[];
   speaking: boolean;
   paused: boolean;
@@ -223,8 +240,18 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
   const [speaking, setSpeaking] = useState(false);
   const [paused, setPaused] = useState(false);
   const [activeVoiceName, setActiveVoiceName] = useState<string | null>(null);
-  const [engineInUse, setEngineInUse] = useState<'neural' | 'browser' | null>(null);
+  const [engineInUse, setEngineInUse] = useState<ActiveEngine | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [local, setLocal] = useState<LocalVoiceState>(() => ({
+    supported: typeof window !== 'undefined' && 'AudioContext' in window,
+    status: 'idle',
+    progress: 0,
+    detail: null,
+    voiceId: 'bm_george',
+    installed: false,
+  }));
+
+  useEffect(() => subscribeLocalVoice(setLocal), []);
 
   // Invalidates callbacks of a cancelled utterance: speechSynthesis.cancel()
   // still fires 'end' on the old one, which must not resume listening early.
@@ -262,6 +289,11 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
     }
     audioDoneRef.current?.();
     audioDoneRef.current = null;
+    try {
+      speechPlayer.stop();
+    } catch {
+      /* already stopped */
+    }
     if (browserSupported) window.speechSynthesis.cancel();
     setPaused(false);
   }, [browserSupported]);
@@ -318,10 +350,10 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
       const chosen = pickBrowserVoice(available, prefs.voiceURI, utterance.lang);
       if (chosen) utterance.voice = chosen;
       setEngineInUse('browser');
+      setActiveVoiceName(chosen?.name ?? null);
       utterance.onstart = () => {
         if (seq !== utteranceSeq.current) return;
         setSpeaking(true);
-        setActiveVoiceName(chosen?.name ?? null);
       };
       utterance.onend = () => {
         if (seq !== utteranceSeq.current) return;
@@ -341,6 +373,51 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
     [browserSupported],
   );
 
+  /** On-device neural speech: plan → synthesise → schedule on one clock. */
+  const speakLocal = useCallback(
+    async (text: string, prefs: VoicePrefs, style: VoiceStyle, seq: number): Promise<void> => {
+      const segments = planSpeech(text, {
+        style,
+        pauseMs: prefs.pauseMs,
+        streaming: prefs.streamChunks,
+        maxChars: CHUNK_CHARS,
+      });
+      if (!segments.length) return;
+      const voiceId = prefs.localVoice || 'bm_george';
+      speechPlayer.setVolume(prefs.volume);
+      await speechPlayer.resume();
+      setEngineInUse('local');
+      setActiveVoiceName(localVoiceName(voiceId));
+      const first = segments[0];
+      const firstAudio = await synthesizeLocal(first.text, {
+        voiceId,
+        speed: first.speed * clampRate(prefs.rate),
+      });
+      if (seq !== utteranceSeq.current) return;
+      speechPlayer.schedule(firstAudio.samples, firstAudio.sampleRate, first.pauseAfterMs);
+      setSpeaking(true);
+
+      // Generate the remaining segments while the first is already playing;
+      // each is scheduled on the audio clock, so joins have no dead air.
+      for (let index = 1; index < segments.length; index++) {
+        if (seq !== utteranceSeq.current) return;
+        const segment = segments[index];
+        const audio = await synthesizeLocal(segment.text, {
+          voiceId,
+          speed: segment.speed * clampRate(prefs.rate),
+        });
+        if (seq !== utteranceSeq.current) return;
+        speechPlayer.schedule(audio.samples, audio.sampleRate, segment.pauseAfterMs);
+      }
+      await speechPlayer.drain();
+      if (seq !== utteranceSeq.current) return;
+      setSpeaking(false);
+      setPaused(false);
+      setActiveVoiceName(null);
+    },
+    [],
+  );
+
   const speak = useCallback(
     (text: string, prefs: VoicePrefs, onDone?: () => void, style?: VoiceStyle) => {
       const seq = ++utteranceSeq.current;
@@ -353,11 +430,37 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
         return;
       }
       const chosenStyle: VoiceStyle = style ?? prefs.style ?? 'calm';
-      const wantsNeural = prefs.engine !== 'browser' && neuralReadyRef.current;
+      const wantsLocal = prefs.engine === 'local' || prefs.engine === 'auto';
+      const wantsNeural = prefs.engine === 'neural' && neuralReadyRef.current;
+
+      if (wantsLocal && local.supported) {
+        void speakLocal(normalized, prefs, chosenStyle, seq)
+          .then(() => {
+            if (seq === utteranceSeq.current) onDone?.();
+          })
+          .catch((error: unknown) => {
+            if (seq !== utteranceSeq.current) return;
+            setSpeaking(false);
+            setActiveVoiceName(null);
+            const profile = localStyle(chosenStyle);
+            setLastError(
+              `The local neural voice could not run (${(error as Error).message}). ` +
+                `Spoken with the ${browserSupported ? 'system' : 'browser'} voice at style “${profile.label}”.`,
+            );
+            speakWithBrowser(normalized, prefs, onDone, chosenStyle, seq);
+          });
+        return;
+      }
+
+      if (prefs.engine === 'local' && !local.supported) {
+        setLastError('The local neural voice needs a browser with WebAssembly audio. Using the system voice.');
+        speakWithBrowser(normalized, prefs, onDone, chosenStyle, seq);
+        return;
+      }
 
       if (!wantsNeural) {
         if (prefs.engine === 'neural' && !neuralReadyRef.current) {
-          setLastError('No neural voice provider is configured — using the system voice.');
+          setLastError('No legacy neural provider is configured — using the system voice.');
         }
         speakWithBrowser(normalized, prefs, onDone, chosenStyle, seq);
         return;
@@ -365,7 +468,7 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
 
       setEngineInUse('neural');
       setActiveVoiceName(prefs.neuralVoiceId ?? prefs.provider);
-      const chunks = prefs.streamChunks ? splitForSpeech(normalized, CHUNK_CHARS) : [normalized];
+      const chunks = prefs.streamChunks ? planSpeech(normalized, { maxChars: CHUNK_CHARS, streaming: true }).map((segment) => segment.text) : [normalized];
       const controller = new AbortController();
       abortRef.current = controller;
       setSpeaking(true);
@@ -413,7 +516,7 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
         onDone?.();
       })();
     },
-    [playAudio, speakWithBrowser, teardownPlayback],
+    [local.supported, playAudio, speakLocal, speakWithBrowser, teardownPlayback],
   );
 
   const stop = useCallback(() => {
@@ -424,6 +527,11 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
   }, [teardownPlayback]);
 
   const pause = useCallback(() => {
+    if (engineInUse === 'local') {
+      speechPlayer.pause();
+      setPaused(true);
+      return;
+    }
     if (audioRef.current) {
       audioRef.current.pause();
       setPaused(true);
@@ -433,9 +541,14 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
       window.speechSynthesis.pause();
       setPaused(true);
     }
-  }, [browserSupported]);
+  }, [browserSupported, engineInUse]);
 
   const resume = useCallback(() => {
+    if (engineInUse === 'local') {
+      speechPlayer.resumePlayback();
+      setPaused(false);
+      return;
+    }
     if (audioRef.current) {
       void audioRef.current.play().catch(() => undefined);
       setPaused(false);
@@ -445,21 +558,38 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
       window.speechSynthesis.resume();
       setPaused(false);
     }
-  }, [browserSupported]);
+  }, [browserSupported, engineInUse]);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+      try {
+        speechPlayer.stop();
+      } catch {
+        /* already stopped */
+      }
       if (browserSupported) window.speechSynthesis.cancel();
     };
   }, [browserSupported]);
 
+  const engineLabel =
+    engineInUse === 'local'
+      ? `Local neural · ${localVoiceName(local.voiceId)}`
+      : engineInUse === 'neural'
+        ? `Legacy neural · ${activeVoiceName ?? 'provider voice'}`
+        : engineInUse === 'browser'
+          ? `System voice${activeVoiceName ? ` · ${activeVoiceName}` : ''}`
+          : null;
+
   return {
-    supported: browserSupported || neuralReady,
+    supported: browserSupported || local.supported || neuralReady,
     browserSupported,
     neuralReady,
+    localSupported: local.supported,
+    local,
     engineInUse,
+    engineLabel,
     voices,
     speaking,
     paused,

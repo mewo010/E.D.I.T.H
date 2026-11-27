@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { db, LOCAL_USER_ID, nowIso } from './db.js';
 import { IS_PROD } from './config.js';
+import { authenticateDevice } from './mobile/auth.js';
 
 const COOKIE = 'edith_sid';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
@@ -22,6 +23,10 @@ declare global {
       sessionId?: string;
       userId?: string;
       isMutation?: boolean;
+      /** Set when the request was authenticated by a paired phone token. */
+      deviceId?: string;
+      deviceName?: string;
+      deviceScope?: 'control' | 'chat';
     }
   }
 }
@@ -75,10 +80,63 @@ export function createSession(userAgent: string): { token: string; id: string } 
   return { token, id };
 }
 
+export function isLoopbackRequest(req: Request): boolean {
+  const address = req.socket.remoteAddress ?? '';
+  return address === '127.0.0.1' || address === '::1' || address.startsWith('127.') || address === '::ffff:127.0.0.1';
+}
+
+/**
+ * A paired phone authenticates with its own bearer token; the webview and
+ * same-machine browsers keep using the httpOnly session cookie.
+ */
+function bearerDevice(req: Request) {
+  const header = req.headers.authorization;
+  if (!header || !/^Bearer /i.test(header)) return null;
+  return authenticateDevice(header.replace(/^Bearer /i, '').trim());
+}
+
 /** Attaches (or issues) a session for every /api request. */
 export function sessionMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const presented = Boolean(req.headers.authorization && /^Bearer /i.test(req.headers.authorization));
+  const device = bearerDevice(req);
+  // A presented-but-invalid device token is final: never fall back to an
+  // ambient cookie, or a revoked phone could keep acting through it.
+  if (presented && !device) {
+    res.status(401).json({
+      error: 'This device token is invalid or has been revoked. Pair the phone again.',
+      code: 'device_unauthorised',
+    });
+    return;
+  }
+  if (device) {
+    req.userId = LOCAL_USER_ID;
+    req.deviceId = device.id;
+    req.deviceName = device.name;
+    req.deviceScope = device.scope;
+    req.sessionId = `device:${device.id}`;
+  }
+
   const token = parseCookies(req.headers.cookie)[COOKIE];
-  let session = findSession(token);
+  let session = req.deviceId ? { id: `device:${req.deviceId}`, userId: LOCAL_USER_ID, expiresAt: '' } : findSession(token);
+
+  // Off-machine browsers get no implicit session: remote access needs a paired
+  // device token. Only the pairing endpoints and /healthz stay public.
+  if (!session && !isLoopbackRequest(req)) {
+    const origin = req.headers.origin;
+    if (origin) {
+      try {
+        if (new URL(origin).host !== req.headers.host) {
+          res.status(403).json({ error: 'Cross-origin request blocked.' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Invalid origin.' });
+        return;
+      }
+    }
+    next();
+    return;
+  }
 
   if (!session) {
     const created = createSession(req.headers['user-agent'] || 'unknown');
@@ -120,6 +178,35 @@ export function requireSession(req: Request, res: Response, next: NextFunction):
     return;
   }
   next();
+}
+
+/**
+ * Anything arriving from off this machine must present a paired device token.
+ * Pairing itself stays reachable (it is rate-limited and single-use), and the
+ * health check stays public so a phone can tell whether the PC is awake.
+ * A VPN does not bypass this: it only changes the address.
+ */
+const PUBLIC_REMOTE_PATHS = [
+  /^\/mobile\/info$/,
+  /^\/mobile\/pairing\/prepare$/,
+  /^\/mobile\/pairing\/complete$/,
+  /^\/mobile\/pairing\/[^/]+\/state$/,
+];
+
+export function requirePairedRemote(req: Request, res: Response, next: NextFunction): void {
+  if (isLoopbackRequest(req) || req.deviceId) {
+    next();
+    return;
+  }
+  // The phone must be able to reach the pairing handshake itself.
+  if (PUBLIC_REMOTE_PATHS.some((pattern) => pattern.test(req.path))) {
+    next();
+    return;
+  }
+  res.status(401).json({
+    error: 'This device is not paired with E.D.I.T.H. Pair it from Settings → Mobile devices.',
+    code: 'device_pairing_required',
+  });
 }
 
 // ── Rate limiting (in-memory token bucket; single-process local server) ──

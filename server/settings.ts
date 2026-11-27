@@ -13,6 +13,7 @@ import type {
   DesktopPrefs,
   GeneralPrefs,
   MemoryPrefs,
+  MobilePrefs,
   VoicePrefs,
 } from '../shared/types.js';
 
@@ -45,6 +46,10 @@ export const DEFAULT_PREFS: CollectPrefs = {
     engine: 'auto',
     provider: 'elevenlabs',
     neuralVoiceId: null,
+    localVoice: 'bm_george',
+    localModel: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+    localInstalled: false,
+    pauseMs: 140,
     style: 'calm',
     streamChunks: true,
     wakeEnabled: false,
@@ -71,9 +76,21 @@ export const DEFAULT_PREFS: CollectPrefs = {
     workspace: { apps: [], folders: [], urls: [] },
     clipboardHistoryEnabled: false,
   },
+  mobile: {
+    enabled: true,
+    wolMac: null,
+    wolBroadcast: null,
+    wolPort: 9,
+    wolTimeoutMs: 90_000,
+    wolRelayUrl: null,
+    pcHealthUrl: null,
+    quickActions: [],
+    notifyOnStartup: true,
+    startupEnabled: false,
+  },
 };
 
-const SECTIONS = ['general', 'ai', 'voice', 'memory', 'desktop'] as const;
+const SECTIONS = ['general', 'ai', 'voice', 'memory', 'desktop', 'mobile'] as const;
 type Section = (typeof SECTIONS)[number];
 
 const ENV_KEYS: Record<string, string | undefined> = {
@@ -113,6 +130,7 @@ export interface PrefsPatch {
   voice?: Partial<VoicePrefs>;
   memory?: Partial<MemoryPrefs>;
   desktop?: Partial<DesktopPrefs>;
+  mobile?: Partial<MobilePrefs>;
 }
 
 export function savePrefs(patch: PrefsPatch, userId = LOCAL_USER_ID): CollectPrefs {
@@ -130,7 +148,8 @@ export function savePrefs(patch: PrefsPatch, userId = LOCAL_USER_ID): CollectPre
       | AiPrefs
       | VoicePrefs
       | MemoryPrefs
-      | DesktopPrefs;
+      | DesktopPrefs
+      | MobilePrefs;
     current[section] = merged as never;
     stmt.run(userId, section, JSON.stringify(merged), now);
   }

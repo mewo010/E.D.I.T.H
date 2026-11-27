@@ -274,11 +274,20 @@ async function readSse(res: Response, handlers: ChatStreamHandlers): Promise<voi
   }
 }
 
-async function postStream(path: string, body: unknown, handlers: ChatStreamHandlers, signal?: AbortSignal) {
+async function postStream(
+  path: string,
+  body: unknown,
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal,
+  token?: string | null,
+) {
   const res = await fetch(`/api${path}`, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     body: JSON.stringify(body),
     signal,
   });
@@ -300,7 +309,9 @@ export const streamChat = (
   body: { conversationId?: string; message?: string; voiceMode?: boolean; regenerateMessageId?: string },
   handlers: ChatStreamHandlers,
   signal?: AbortSignal,
-) => postStream('/chat', body, handlers, signal);
+  /** Paired phone token; omitted on the desktop, which uses the session cookie. */
+  token?: string | null,
+) => postStream('/chat', body, handlers, signal, token);
 
 export const streamRegenerate = (
   conversationId: string,
@@ -368,6 +379,61 @@ export const desktopApi = {
     request<{ entries: DesktopClipboardEntry[]; enabled: boolean }>('/desktop/clipboard/history'),
   clearClipboardHistory: () => request<{ cleared: number }>('/desktop/clipboard/history', del()),
   screenshotUrl: (id: string) => `/api/desktop/screenshots/${id}`,
+};
+
+/** Desktop-side mobile administration (session cookie, never a device token). */
+export interface PairingPanelState {
+  id: string;
+  status: 'pending' | 'scanned' | 'approved' | 'consumed' | 'denied' | 'expired';
+  code: string;
+  createdAt: string;
+  expiresAt: string;
+  scannedAt: string | null;
+  approvedAt: string | null;
+  consumedAt: string | null;
+  deviceName: string | null;
+  devicePlatform: string | null;
+  hostName: string;
+}
+
+export const mobilePanelApi = {
+  createPairing: () =>
+    request<{
+      offer: { id: string; code: string; qr: string; qrImage: string | null; expiresAt: string; origin: string };
+      state: PairingPanelState;
+    }>('/mobile/pairing', json({})),
+  currentPairing: () => request<{ pairing: PairingPanelState | null }>('/mobile/pairing/current'),
+  approve: (id: string) => request<{ pairing: PairingPanelState }>(`/mobile/pairing/${id}/approve`, json({})),
+  deny: (id: string) => request<{ pairing: PairingPanelState }>(`/mobile/pairing/${id}/deny`, json({})),
+  devices: () => request<{ devices: import('@shared/mobile').MobileDevice[] }>('/mobile/devices'),
+  revoke: (id: string) => request<{ ok: boolean }>(`/mobile/devices/${id}`, del()),
+  settings: () =>
+    request<{
+      enabled: boolean;
+      wolMac: string | null;
+      wolBroadcast: string | null;
+      wolPort: number;
+      wolTimeoutMs: number;
+      wolRelayUrl: string | null;
+      pcHealthUrl: string | null;
+      quickActions: string[];
+      available: import('@shared/mobile').QuickAction[];
+      notifyOnStartup: boolean;
+      startupEnabled: boolean;
+      relayTokenConfigured: boolean;
+      wake: import('@shared/mobile').WakePrerequisites;
+    }>('/mobile/settings'),
+  saveSettings: (patch: Record<string, unknown>) => request<{ enabled: boolean; wake: import('@shared/mobile').WakePrerequisites }>('/mobile/settings', put(patch)),
+  relayInfo: () =>
+    request<{ hostName: string; addresses: { name: string; address: string }[]; port: number; origin: string }>(
+      '/mobile/relay-info',
+    ),
+  audit: () =>
+    request<{ entries: { id: string; event: string; detail: string; ip: string | null; createdAt: string }[] }>(
+      '/mobile/audit',
+    ),
+  notifications: () =>
+    request<{ notifications: import('@shared/mobile').MobileNotification[]; unread: number }>('/mobile/notifications'),
 };
 
 export const wakeApi = {
