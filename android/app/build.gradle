@@ -1,0 +1,107 @@
+apply plugin: 'com.android.application'
+
+// ── Version ────────────────────────────────────────────────────────────────
+// The repository's package.json is the single source of truth, so an APK can
+// never disagree with the release it was attached to. versionCode is derived
+// deterministically (1.2.3 → 10203) because Android requires a monotonic
+// integer; EDITH_VERSION / EDITH_VERSION_CODE override both when a tag (for
+// example 1.0.5-rc.1) needs to build without touching the tracked files.
+def packageJson = new groovy.json.JsonSlurper().parseText(rootProject.file('../package.json').text)
+def versionParts = packageJson.version.tokenize('-')[0].tokenize('.').collect { it as int }
+def derivedVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
+def appVersionName = System.getenv('EDITH_VERSION') ?: packageJson.version
+def appVersionCode = (System.getenv('EDITH_VERSION_CODE') ?: derivedVersionCode) as Integer
+
+// ── Signing ────────────────────────────────────────────────────────────────
+// Android/keystore.properties is git-ignored; CI supplies the same values
+// through ANDROID_KEYSTORE_* environment variables. When neither is present
+// the build still succeeds, signed with the debug key, so a fork can produce a
+// sideloadable APK without owning a release key.
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
+def signingStorePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: keystoreProperties['storeFile']
+def signingStorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: keystoreProperties['storePassword']
+def signingKeyAlias = System.getenv('ANDROID_KEY_ALIAS') ?: keystoreProperties['keyAlias']
+def signingKeyPassword = System.getenv('ANDROID_KEY_PASSWORD') ?: keystoreProperties['keyPassword']
+def hasReleaseKey = signingStorePath != null && !signingStorePath.trim().isEmpty()
+
+android {
+    namespace "dev.edith.companion"
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "dev.edith.companion"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode appVersionCode
+        versionName appVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+
+    if (hasReleaseKey) {
+        signingConfigs {
+            release {
+                storeFile file(signingStorePath)
+                storePassword signingStorePassword
+                keyAlias signingKeyAlias
+                keyPassword signingKeyPassword
+                // v2 covers Android 7+, v3 adds key rotation metadata.
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasReleaseKey) {
+                signingConfig signingConfigs.release
+            } else {
+                // Debug key: installable, but only one build can ever be
+                // upgraded over it, and it is not suitable for distribution.
+                logger.warn("[E.D.I.T.H.] No release keystore found - signing the APK with the debug key.")
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

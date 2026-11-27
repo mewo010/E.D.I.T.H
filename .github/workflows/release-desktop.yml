@@ -44,6 +44,10 @@ jobs:
     name: Windows installer
     runs-on: windows-latest
     timeout-minutes: 45
+    # Consumed by the android job, which attaches its APK to the same release.
+    outputs:
+      app_version: ${{ steps.resolve.outputs.version }}
+      release_tag: ${{ steps.resolve.outputs.tag }}
 
     steps:
       - name: Checkout
@@ -53,6 +57,7 @@ jobs:
           fetch-tags: true
 
       - name: Resolve version and release notes
+        id: resolve
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -155,6 +160,8 @@ jobs:
 
           echo "APP_VERSION=$version" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "VERSION_SOURCE=$source" >> "$GITHUB_ENV"
           {
             echo "RELEASE_BODY<<RELEASE_NOTES_EOF"
@@ -275,4 +282,148 @@ jobs:
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+
+  # Android companion APK, attached to the same tag as the Windows installers.
+  # Runs after the desktop job so the release already exists to upload to.
+  android:
+    name: Android APK
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # onnxruntime-node's postinstall tries to fetch a CUDA runtime that is
+      # irrelevant to a WASM-only build (and 404s); skip it for this job.
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export SDK_ROOT
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found in $SDK_ROOT"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Write version files
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.windows.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          node scripts/set-version.mjs set "$APP_VERSION"
+          node scripts/set-version.mjs check
+
+      # The keystore is a base64 repository secret; nothing is written into the
+      # checkout. Without the secret the APK is still built, debug-signed, and
+      # the run warns instead of failing, so a fork can produce an APK.
+      - name: Configure release signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set - the APK will be signed with the debug key and cannot be upgraded over a release-signed install."
+            echo "SIGNING=debug" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          KEYSTORE="$RUNNER_TEMP/edith-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          chmod 600 "$KEYSTORE"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            echo "SIGNING=release"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+
+      # Verify the artefact that is about to ship, not just the build result:
+      # package name, version, signature and hashes.
+      - name: Verify the APK
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.windows.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BUILD_TOOLS="$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n1)"
+          BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
+          echo "$BADGING" | grep -E "^(package|sdkVersion|targetSdkVersion)"
+          case "$BADGING" in
+            *"versionName='$APP_VERSION'"*) ;;
+            *) echo "::error::APK version does not match $APP_VERSION"; exit 1 ;;
+          esac
+          case "$BADGING" in
+            *"package: name='dev.edith.companion'"*) ;;
+            *) echo "::error::Unexpected package name"; exit 1 ;;
+          esac
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          NAME="edith-companion-$APP_VERSION.apk"
+          cp "$APK" "$NAME"
+          sha256sum "$NAME" > "$NAME.sha256"
+          cat "$NAME.sha256"
+          echo "APK_NAME=$NAME" >> "$GITHUB_ENV"
+
+      - name: Publish the APK to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.windows.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" >/dev/null
+          gh release upload "$RELEASE_TAG" "$APK_NAME" "$APK_NAME.sha256" --clobber
+          echo "Uploaded $APK_NAME (${SIGNING:-unknown} signing) to $RELEASE_TAG"
+
+      - name: Keep the APK as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: edith-android-${{ needs.windows.outputs.app_version }}
+          path: |
+            edith-companion-*.apk
+            edith-companion-*.apk.sha256
           if-no-files-found: error

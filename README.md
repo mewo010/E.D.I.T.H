@@ -315,6 +315,47 @@ Set the PC's MAC address and a health URL in **Settings → Mobile devices**; op
 
 Alerts are raised by the running PWA through its service worker: pairing requests, approvals, PC startup, connection changes, task and reminder events. Delivery while the app is closed would need a push service or a native wrapper; this build deliberately adds neither and says so in the UI.
 
+### Android app (APK)
+
+The same companion also ships as a sideloadable APK, for phones where installing a PWA is awkward or where you want an icon that is not tied to a browser.
+
+**Why Capacitor, not Tauri.** The Tauri Android target compiles a Rust `cdylib` per ABI and needs the NDK; the companion is a *client* of the PC's server, so there is no Rust code to run on the phone. [Capacitor 7](https://capacitorjs.com) gives a WebView shell built with the Android SDK alone, and the app stays a thin window onto the exact build the PC serves — no duplicated UI to drift.
+
+**How it works.** `dev.edith.companion` opens on a bundled *connect* screen ([`android-shell/index.html`](android-shell/index.html)). It accepts `192.168.1.20`, `192.168.1.20:3000`, a Tailscale `100.x.y.z` address or any `http(s)` origin, probes `<origin>/api/mobile/info`, and only then navigates the WebView to `<origin>/m`. The address is remembered; the phone keeps its paired device token on the PC's origin, so a reinstall of the app does not expose anything new and revoking on the PC still locks it out.
+
+**Install.**
+
+1. Download `edith-companion-<version>.apk` from the [latest release](https://github.com/mewo010/E.D.I.T.H/releases/latest).
+2. Allow installs from that source when Android asks (the APK is not on Play).
+3. Open **E.D.I.T.H.**, enter the PC address shown in **Settings → Mobile devices**, tap **Connect**.
+4. Pair with the 8-character code, or with the QR code if the PC is served over HTTPS.
+
+The shell requires Android 6.0 (API 23) and targets API 35. Permissions are `INTERNET` and `ACCESS_NETWORK_STATE`, plus `CAMERA` and `RECORD_AUDIO`, which are requested only when the page asks for them and can be denied without breaking the app.
+
+**Build it yourself.**
+
+```bash
+# JDK 21 and Android SDK 35 (build-tools 35.0.0) are required
+npm run android:icons     # regenerates launcher + splash art from public/edith.svg
+npm run android:apk       # cap sync android && ./gradlew assembleRelease
+# → android/app/build/outputs/apk/release/app-release.apk
+```
+
+`versionName` and `versionCode` come from `package.json` (1.2.3 → 100000 + 200 + 3), so an APK can never disagree with the release it is attached to; `EDITH_VERSION` and `EDITH_VERSION_CODE` override both for one-off builds.
+
+**Signing.** Release builds are signed with a key read from `android/keystore.properties` (git-ignored) or from `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. With neither present the build still succeeds but signs with the debug key and says so — installable, but only one such build can ever be upgraded over another.
+
+```bash
+keytool -genkeypair -v -keystore ~/.edith-android/edith-release.jks \
+  -alias edith -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=E.D.I.T.H., O=E.D.I.T.H., C=DE"
+cp android/keystore.properties.example android/keystore.properties   # then fill it in
+```
+
+Never commit the keystore: `*.jks`, `*.keystore` and `android/keystore.properties` are in `.gitignore`. Keep a backup — losing it means future APKs cannot update an installed one, only replace it after an uninstall.
+
+**Secure-context caveat.** Android only allows `getUserMedia` (microphone, camera) and `BarcodeDetector` on a *secure* origin. Over plain `http://192.168.x.x:3000` the APK therefore does everything except in-app voice input and QR scanning; use the manual pairing code, and serve the PC over HTTPS (`tailscale serve https / http://localhost:3000` → `https://<machine>.ts.net`) when you want to talk to it. The connect screen states this before you enter an address.
+
 ### Releasing installers to GitHub Releases
 
 **Push to `main` and a release builds itself.** [`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml) runs on `windows-latest` and:
@@ -323,6 +364,7 @@ Alerts are raised by the running PWA through its service worker: pairing request
 2. **Writes the description automatically** — the release body is generated from the commits since the previous tag, plus the install instructions and a full-changelog link.
 3. Writes that version into all three files (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) and commits it back to `main` as `chore: release vX.Y.Z [skip ci]`, so the repository always matches the newest installer.
 4. Runs `npm run typecheck` and `npm test`, builds the NSIS `.exe` and `.msi` on `x86_64-pc-windows-msvc`, publishes the GitHub Release with `SHA256SUMS.txt`, and keeps the installers as workflow artifacts.
+5. Builds the Android APK in a dependent `Android APK` job (JDK 21 + SDK 35), verifies package name/version/signature with `aapt2` and `apksigner`, and uploads `edith-companion-vX.Y.Z.apk` plus its `.sha256` to the same release. It signs with `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` repository secrets when they exist, and warns (debug signing) when they do not.
 
 Runs are serialized, so two quick pushes cannot claim the same version. If a release for the computed version already exists, the run stops in seconds with a message telling you to use a different bump instead of failing after a 40-minute build.
 
@@ -418,8 +460,12 @@ src/             React client (pages, components, hooks, context, api client)
 src-tauri/       Tauri v2 desktop shell, config and icons
 tests/           node:test suites (calculator, crypto/validation, repo, tools,
                  speech, desktop, mobile pairing, Wake-on-LAN, connection)
-scripts/         icon/PWA generator · version sync · sidecar packager · WOL relay
+scripts/         icon/PWA + Android art generators · version sync · sidecar
+                 packager · WOL relay
 public/          manifest.webmanifest · sw.js · PWA icon set
+android/         Capacitor Android project (dev.edith.companion)
+android-shell/   bundled "connect to your PC" screen shown by the APK
+capacitor.config.ts  app id, allowed hosts, cleartext policy for the APK
 ```
 
 ## Testing
@@ -441,6 +487,8 @@ The test suites run against temporary SQLite files and never touch `data/edith.d
 
 ## Known limitations
 
+- **The APK was built and verified here, but not installed on a phone.** `./gradlew assembleRelease` succeeds with JDK 21 + SDK 35, `apksigner` reports a valid signature and `aapt2` reports `dev.edith.companion` 1.0.5 (code 10005). No Android device or emulator was attached, so first launch, the connect screen on a real screen, WebView navigation to a LAN address, permission prompts, install/upgrade behaviour and Android 6–15 compatibility are **untested**. The connect screen was exercised in a desktop Chromium browser (probe → `/m` handoff) instead.
+- **In the APK, in-app voice input and QR scanning need an HTTPS address** (Android blocks `getUserMedia`/`BarcodeDetector` on insecure origins); manual code pairing works over plain HTTP.
 - **No Android hardware, microphone or Windows machine was available in this build environment.** The mobile PWA, service worker and pairing server flow are implemented and covered by automated tests; the UI was exercised in a desktop Chromium browser at a phone viewport, not installed on Android. Android installation, QR scanning, microphone permission, notifications, Wi-Fi/VPN switching and reconnection remain to be verified on a phone.
 - **Tailscale was not installed here**, so the VPN path is documented and enforced (off-machine requests need a paired token) but not exercised over a real tailnet. Wake-on-LAN was verified at the packet level (byte-exact magic packet, relay endpoint) and by sending a real UDP broadcast on this network; actual BIOS/adapter wake behaviour needs the target PC.
 - **The Windows startup toggle and the Win32 native operations were not run on Windows.** The Rust additions type-check for the Windows target; the registry entry and startup-to-phone notification need the installed app.

@@ -13,3 +13,14 @@ src-tauri/gen
 src-tauri/binaries
 *.log
 .uploads
+
+# Android build output and signing material (never commit a keystore)
+android/local.properties
+android/.gradle
+android/.kotlin
+android/app/build
+android/build
+android/keystore.properties
+android/capacitor-cordova-android-plugins
+*.jks
+*.keystore

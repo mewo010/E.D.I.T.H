@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand palette used by the native theme (status bar, splash, accents). -->
+    <color name="colorPrimary">#030914</color>
+    <color name="colorPrimaryDark">#030914</color>
+    <color name="colorAccent">#38BDF8</color>
+</resources>

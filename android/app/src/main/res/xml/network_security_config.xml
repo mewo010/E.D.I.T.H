@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  E.D.I.T.H. talks to the user's own computer over the local network, usually
+  over plain HTTP because that is what the desktop server speaks by default.
+
+  Cleartext is therefore permitted for every host the app can reach. This is a
+  transport decision, not an authorisation one: the PC still requires a paired
+  device token for every API call, and refuses off-machine requests that have
+  none. If the phone will travel across untrusted networks, serve the PC over
+  HTTPS (for example `tailscale serve`) and enter that https address instead.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
