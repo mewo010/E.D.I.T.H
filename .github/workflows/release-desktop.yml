@@ -285,10 +285,14 @@ jobs:
           if-no-files-found: error
 
   # Android companion APK, attached to the same tag as the Windows installers.
-  # Runs after the desktop job so the release already exists to upload to.
+  # Runs after the desktop job so the release already exists to upload to, and
+  # still runs when that job stops early because the release for the computed
+  # version already exists - that is exactly the case where an APK is missing
+  # from a published version and needs attaching.
   android:
     name: Android APK
     needs: windows
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -301,6 +305,29 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # Prefer the version the desktop job resolved. When it failed early there
+      # is no output, so fall back to a pushed tag's name or package.json.
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          JOB_VERSION: ${{ needs.windows.outputs.app_version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${JOB_VERSION:-}"
+          if [ -z "$version" ]; then
+            if [ "$REF_TYPE" = "tag" ]; then
+              version="${REF_NAME#v}"
+            else
+              version="$(node scripts/set-version.mjs get)"
+            fi
+          fi
+          echo "Building APK for v$version (source: ${JOB_VERSION:+desktop job}${JOB_VERSION:-$REF_TYPE})"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -337,7 +364,7 @@ jobs:
       - name: Write version files
         shell: bash
         env:
-          APP_VERSION: ${{ needs.windows.outputs.app_version }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           node scripts/set-version.mjs set "$APP_VERSION"
@@ -385,7 +412,7 @@ jobs:
       - name: Verify the APK
         shell: bash
         env:
-          APP_VERSION: ${{ needs.windows.outputs.app_version }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           APK=android/app/build/outputs/apk/release/app-release.apk
@@ -412,17 +439,25 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.windows.outputs.release_tag }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          gh release view "$RELEASE_TAG" >/dev/null
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            # A tag push can reach this job before the desktop job publishes;
+            # create the release so the APK always has somewhere to land.
+            gh release create "$RELEASE_TAG" \
+              --title "E.D.I.T.H. v$APP_VERSION" \
+              --generate-notes \
+              --verify-tag
+          fi
           gh release upload "$RELEASE_TAG" "$APK_NAME" "$APK_NAME.sha256" --clobber
           echo "Uploaded $APK_NAME (${SIGNING:-unknown} signing) to $RELEASE_TAG"
 
       - name: Keep the APK as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: edith-android-${{ needs.windows.outputs.app_version }}
+          name: edith-android-${{ steps.version.outputs.version }}
           path: |
             edith-companion-*.apk
             edith-companion-*.apk.sha256
