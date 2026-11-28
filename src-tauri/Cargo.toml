@@ -1,6 +1,6 @@
 [package]
 name = "edith"
-version = "1.0.7"
+version = "1.0.8"
 description = "E.D.I.T.H. — Even Dead, I'm The Hero. Personal AI operating system."
 authors = ["E.D.I.T.H."]
 edition = "2021"
