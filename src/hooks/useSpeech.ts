@@ -18,7 +18,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SpeechChunk } from '../lib/api';
 import { speakChunk } from '../lib/api';
 import {
-  browserStyleModulation,
+  browserVoiceParams,
+  clampSpeechRate,
+  localSpeechSpeed,
   localStyle,
   normalizeForSpeech,
   pickBrowserVoice,
@@ -229,9 +231,8 @@ export interface SynthesisState {
 
 const CHUNK_CHARS = 380;
 
-function clampRate(value: number): number {
-  return Number.isFinite(value) ? Math.min(2, Math.max(0.5, value)) : 1;
-}
+/** Kept as a local alias so every call site reads the same clamp. */
+const clampRate = clampSpeechRate;
 
 export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): SynthesisState {
   const neuralReady = Boolean(config.neuralReady);
@@ -307,6 +308,10 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
         audioRef.current = audio;
         audio.volume = Math.min(1, Math.max(0, Number.isFinite(prefs.volume) ? prefs.volume : 1));
         // Providers that apply speed themselves are played at natural rate.
+        // When the rate is applied here instead, pitch must be preserved:
+        // without this the browser's resampler shifts the voice upward.
+        audio.preservesPitch = true;
+        (audio as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
         audio.playbackRate = chunk.speedApplied ? 1 : clampRate(prefs.rate);
         let settled = false;
         const finish = () => {
@@ -340,12 +345,12 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
         onDone?.();
         return;
       }
-      const modulation = browserStyleModulation(style);
+      const params = browserVoiceParams(prefs, style);
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = prefs.language || 'en-GB';
-      utterance.rate = clampRate(prefs.rate * modulation.rate);
-      utterance.pitch = Math.min(2, Math.max(0, prefs.pitch * modulation.pitch));
-      utterance.volume = Math.min(1, Math.max(0, prefs.volume * modulation.volume));
+      utterance.rate = params.rate;
+      utterance.pitch = params.pitch;
+      utterance.volume = params.volume;
       const available = window.speechSynthesis.getVoices();
       const chosen = pickBrowserVoice(available, prefs.voiceURI, utterance.lang);
       if (chosen) utterance.voice = chosen;
@@ -391,7 +396,7 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
       const first = segments[0];
       const firstAudio = await synthesizeLocal(first.text, {
         voiceId,
-        speed: first.speed * clampRate(prefs.rate),
+        speed: localSpeechSpeed(prefs.rate, first.style),
       });
       if (seq !== utteranceSeq.current) return;
       speechPlayer.schedule(firstAudio.samples, firstAudio.sampleRate, first.pauseAfterMs);
@@ -404,7 +409,7 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
         const segment = segments[index];
         const audio = await synthesizeLocal(segment.text, {
           voiceId,
-          speed: segment.speed * clampRate(prefs.rate),
+          speed: localSpeechSpeed(prefs.rate, segment.style),
         });
         if (seq !== utteranceSeq.current) return;
         speechPlayer.schedule(audio.samples, audio.sampleRate, segment.pauseAfterMs);
@@ -430,8 +435,13 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
         return;
       }
       const chosenStyle: VoiceStyle = style ?? prefs.style ?? 'calm';
-      const wantsLocal = prefs.engine === 'local' || prefs.engine === 'auto';
-      const wantsNeural = prefs.engine === 'neural' && neuralReadyRef.current;
+      // 'auto' follows the documented ladder: a downloaded local model first,
+      // then a configured neural provider, then the system voice. Treating
+      // 'auto' as 'local' made the first reply wait on a 92 MB model download.
+      const localReady = local.installed || local.status === 'ready';
+      const wantsLocal = prefs.engine === 'local' || (prefs.engine === 'auto' && localReady);
+      const wantsNeural =
+        neuralReadyRef.current && (prefs.engine === 'neural' || (prefs.engine === 'auto' && !localReady));
 
       if (wantsLocal && local.supported) {
         void speakLocal(normalized, prefs, chosenStyle, seq)
@@ -516,7 +526,7 @@ export function useSpeechSynthesis(config: { neuralReady?: boolean } = {}): Synt
         onDone?.();
       })();
     },
-    [local.supported, playAudio, speakLocal, speakWithBrowser, teardownPlayback],
+    [local.installed, local.status, local.supported, playAudio, speakLocal, speakWithBrowser, teardownPlayback],
   );
 
   const stop = useCallback(() => {

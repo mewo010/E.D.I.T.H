@@ -427,20 +427,73 @@ export function planSpeech(text: string, options: SpeechPlanOptions = {}): Speec
   });
 }
 
+/**
+ * Rate changes a style is allowed to make on the system voice. Pitch is
+ * deliberately absent: shifting `SpeechSynthesisUtterance.pitch` changes the
+ * timbre of the voice (it is not a natural emphasis), so a style must never
+ * touch it. Pitch comes from the operator and nowhere else.
+ */
 export function browserStyleModulation(style: VoiceStyle): { rate: number; pitch: number; volume: number } {
   switch (style) {
     case 'warning':
-      return { rate: 0.94, pitch: 0.96, volume: 1 };
+      return { rate: 0.94, pitch: 1, volume: 1 };
     case 'urgent':
       return { rate: 1.08, pitch: 1, volume: 1 };
     case 'success':
-      return { rate: 1.02, pitch: 1.03, volume: 1 };
+      return { rate: 1.02, pitch: 1, volume: 1 };
     case 'info':
       return { rate: 1, pitch: 1, volume: 1 };
     case 'calm':
     default:
-      return { rate: 0.97, pitch: 0.98, volume: 1 };
+      return { rate: 0.97, pitch: 1, volume: 1 };
   }
+}
+
+/**
+ * One definition of what a valid speaking rate is, shared by every engine.
+ *
+ * The operator's slider is the only speed control. A rate saved as a
+ * percentage by an older build (100, 120) is normalised instead of being
+ * clamped to the ceiling, which is what made speech sound like a tape on
+ * fast-forward.
+ */
+export const SPEECH_RATE_MIN = 0.6;
+export const SPEECH_RATE_MAX = 1.5;
+
+export function clampSpeechRate(rate: unknown): number {
+  const value = typeof rate === 'number' && Number.isFinite(rate) ? rate : 1;
+  const normalised = value > 4 ? value / 100 : value;
+  return Math.min(SPEECH_RATE_MAX, Math.max(SPEECH_RATE_MIN, normalised));
+}
+
+/** Pitch is only ever the operator's, clamped to what browsers accept sanely. */
+export function clampSpeechPitch(pitch: unknown): number {
+  const value = typeof pitch === 'number' && Number.isFinite(pitch) ? pitch : 1;
+  return Math.min(1.6, Math.max(0.4, value));
+}
+
+/**
+ * The exact speed the on-device (Kokoro) engine is asked for. Kokoro's
+ * `speed` parameter changes duration only — the voice keeps its pitch — so
+ * the style may nudge it a few percent on top of the operator's rate.
+ */
+export function localSpeechSpeed(rate: unknown, style?: VoiceStyle): number {
+  const base = clampSpeechRate(rate) * localStyle(style).speed;
+  return Math.min(SPEECH_RATE_MAX, Math.max(SPEECH_RATE_MIN, Number(base.toFixed(3))));
+}
+
+/** Final parameters for a system-voice utterance, from one place. */
+export function browserVoiceParams(
+  prefs: { rate: number; pitch: number; volume: number },
+  style: VoiceStyle,
+): { rate: number; pitch: number; volume: number } {
+  const modulation = browserStyleModulation(style);
+  const volume = Number.isFinite(prefs.volume) ? prefs.volume : 1;
+  return {
+    rate: clampSpeechRate(clampSpeechRate(prefs.rate) * modulation.rate),
+    pitch: clampSpeechPitch(prefs.pitch),
+    volume: Math.min(1, Math.max(0, volume * modulation.volume)),
+  };
 }
 
 /** Choose the best local voice: exact saved URI, then British English, then language. */

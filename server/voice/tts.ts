@@ -188,6 +188,15 @@ export function openAiVoices(): NeuralVoice[] {
   return openAiVoiceList().map((voice) => ({ ...voice, provider: 'openai' as const }));
 }
 
+/**
+ * Only the classic speech models honour `speed` in the request body. The
+ * instruction-following `gpt-4o-*` models ignore it, so the client must apply
+ * the rate itself (pitch-preserved) instead of assuming it was applied.
+ */
+export function openAiSupportsSpeed(model: string): boolean {
+  return /^tts-1/.test(model);
+}
+
 function openAiBody(text: string, voiceId: string, style: VoiceStyle, speed: number) {
   const profile = styleProfile(style);
   return {
@@ -339,7 +348,7 @@ export async function synthesizeSpeech(req: SpeakRequest, userId?: string): Prom
     provider: req.provider,
     voiceId,
     model: req.provider === 'openai' ? OPENAI_TTS_MODEL : ELEVENLABS_TTS_MODEL,
-    speedApplied: req.provider === 'openai',
+    speedApplied: req.provider === 'openai' && openAiSupportsSpeed(OPENAI_TTS_MODEL),
   };
 }
 

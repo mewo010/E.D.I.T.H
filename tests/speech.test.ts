@@ -5,8 +5,12 @@ import path from 'node:path';
 
 import {
   browserStyleModulation,
+  browserVoiceParams,
+  clampSpeechPitch,
+  clampSpeechRate,
   expandClockTime,
   expandIsoDate,
+  localSpeechSpeed,
   normalizeForSpeech,
   pickBrowserVoice,
   splitForSpeech,
@@ -15,7 +19,7 @@ import {
 // The provider module imports the encrypted settings store, which opens SQLite.
 process.env.DATABASE_PATH = path.join(os.tmpdir(), `edith-voice-${process.pid}.db`);
 
-const { buildProviderRequest, openAiVoices, resolveNeuralProvider, styleProfile, voiceStatus } = await import(
+const { buildProviderRequest, openAiSupportsSpeed, openAiVoices, resolveNeuralProvider, styleProfile, voiceStatus } = await import(
   '../server/voice/tts.js'
 );
 const { getPrefs, savePrefs } = await import('../server/settings.js');
@@ -168,4 +172,53 @@ test('engine preference is persisted with the new voice fields', () => {
   // A browser-only engine must never resolve to a neural provider.
   assert.equal(resolveNeuralProvider(prefs), null);
   savePrefs({ voice: { engine: 'auto', style: 'calm', volume: 1, streamChunks: true } });
+});
+
+test('speaking rate has one clamp and never multiplies twice', () => {
+  // The operator's slider is the only speed control.
+  assert.equal(clampSpeechRate(1), 1);
+  assert.equal(clampSpeechRate(0.5), 0.6);
+  assert.equal(clampSpeechRate(2), 1.5);
+  assert.equal(clampSpeechRate(Number.NaN), 1);
+  assert.equal(clampSpeechRate(undefined), 1);
+  // A percentage saved by an older build must not become 100× speech.
+  assert.equal(clampSpeechRate(100), 1);
+  assert.equal(clampSpeechRate(120), 1.2);
+
+  // Local speed: the operator's rate nudged a few percent by the style only.
+  assert.equal(localSpeechSpeed(1, 'info'), 1);
+  assert.ok(Math.abs(localSpeechSpeed(1, 'calm') - 0.97) < 0.001);
+  assert.ok(Math.abs(localSpeechSpeed(1.25, 'calm') - 1.213) < 0.01);
+  assert.equal(localSpeechSpeed(2, 'urgent'), 1.5);
+  // Style speed alone can never produce a chipmunk rate.
+  for (const style of ['calm', 'info', 'success', 'warning', 'urgent'] as const) {
+    const speed = localSpeechSpeed(1.5, style);
+    assert.ok(speed >= 0.6 && speed <= 1.5, `${style} produced ${speed}`);
+  }
+});
+
+test('system voice pitch comes from the operator, never from the style', () => {
+  for (const style of ['calm', 'info', 'success', 'warning', 'urgent'] as const) {
+    assert.equal(browserStyleModulation(style).pitch, 1, `${style} must not shift timbre`);
+    assert.equal(browserVoiceParams({ rate: 1, pitch: 0.85, volume: 1 }, style).pitch, 0.85);
+  }
+  assert.equal(clampSpeechPitch(0.2), 0.4);
+  assert.equal(clampSpeechPitch(2), 1.6);
+  assert.equal(clampSpeechPitch(Number.NaN), 1);
+  assert.equal(browserVoiceParams({ rate: 1, pitch: 1, volume: 1 }, 'calm').rate, 0.97);
+});
+
+test('a provider that ignores speed is reported as not having applied it', () => {
+  // Default gpt-4o-mini-tts ignores `speed`; the client must apply it itself.
+  const request = buildProviderRequest({
+    text: 'Status nominal.',
+    style: 'calm',
+    provider: 'openai',
+    voiceId: 'onyx',
+    speed: 1,
+  });
+  assert.ok(request.body);
+  assert.equal(openAiSupportsSpeed('tts-1'), true);
+  assert.equal(openAiSupportsSpeed('tts-1-hd'), true);
+  assert.equal(openAiSupportsSpeed('gpt-4o-mini-tts'), false);
 });

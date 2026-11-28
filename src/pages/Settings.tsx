@@ -804,6 +804,7 @@ export default function Settings() {
                 <p className="rounded border border-cyan/10 bg-abyss/60 px-2.5 py-2 text-[10.5px] leading-snug text-muted/70">
                   <Languages size={11} className="mr-1 inline" />
                   Engine in use: {voice.engineLabel ?? 'idle'} · local model {voice.local.installed ? 'installed' : 'not installed'}
+                  {' · '}rate {voicePrefs.rate.toFixed(2)}× · pitch {voicePrefs.pitch.toFixed(2)}
                   {voice.neuralReady ? ' · legacy provider available' : ''}.
                   E.D.I.T.H. does not listen in the background: recognition starts only on an explicit action and stops when it ends.
                   Save before testing so the preview uses the same settings as chat.

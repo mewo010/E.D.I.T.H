@@ -162,9 +162,15 @@ const voiceSchema = z.object({
   volume: z.number().min(0).max(1),
   voiceURI: z.string().max(300).nullable(),
   language: z.string().max(20),
-  engine: z.enum(['auto', 'neural', 'browser']),
+  // 'local' and the fields below were missing here, so choosing the on-device
+  // neural voice was rejected (400) and its voice/pause settings were dropped.
+  engine: z.enum(['auto', 'local', 'neural', 'browser']),
   provider: z.enum(['openai', 'elevenlabs']),
   neuralVoiceId: z.string().max(160).nullable(),
+  localVoice: z.string().min(1).max(40),
+  localModel: z.string().max(160),
+  localInstalled: z.boolean(),
+  pauseMs: z.number().int().min(0).max(1000),
   style: z.enum(['calm', 'info', 'success', 'warning', 'urgent']),
   streamChunks: z.boolean(),
   wakeEnabled: z.boolean(),

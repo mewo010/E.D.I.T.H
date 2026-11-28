@@ -180,9 +180,16 @@ export async function synthesizeLocal(
   const voice = LOCAL_VOICES.some((entry) => entry.id === options.voiceId)
     ? (options.voiceId as string)
     : state.voiceId;
-  const speed = Math.min(1.6, Math.max(0.6, options.speed ?? 1));
+  const speed = Math.min(1.5, Math.max(0.6, options.speed ?? 1));
   const audio = await tts.generate(text, { voice: voice as GenerateOptions['voice'], speed });
-  return { samples: audio.audio as Float32Array, sampleRate: audio.sampling_rate };
+  // Kokoro always emits 24 kHz mono; the rate comes back with the audio but a
+  // missing value must never reach the scheduler as NaN (that would play the
+  // buffer at the device rate and both speed it up and shift its pitch).
+  const rate = Number((audio as { sampling_rate?: number }).sampling_rate);
+  return {
+    samples: audio.audio as Float32Array,
+    sampleRate: Number.isFinite(rate) && rate >= 8000 ? rate : 24_000,
+  };
 }
 
 /** Release the model (used when the operator switches back to another engine). */

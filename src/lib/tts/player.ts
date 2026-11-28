@@ -45,7 +45,11 @@ export class SpeechPlayer {
    * driven by the audio clock, not by JavaScript timers.
    */
   schedule(samples: Float32Array, sampleRate: number, pauseAfterMs = 0): void {
-    if (!samples.length || sampleRate <= 0) return;
+    if (!samples.length || !Number.isFinite(sampleRate)) return;
+    // A buffer may legally be created for any rate in this range; the browser
+    // resamples it to the device rate on playback, so duration and pitch stay
+    // correct. Anything outside it is a bug upstream, not audio to play.
+    if (sampleRate < 8000 || sampleRate > 96000) return;
     const ctx = this.context();
     const buffer = ctx.createBuffer(1, samples.length, sampleRate);
     // copyToChannel's typing rejects SharedArrayBuffer-backed views; set()
@@ -54,6 +58,8 @@ export class SpeechPlayer {
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
+    // Always unity: the clip was synthesised at the requested speed already.
+    source.playbackRate.value = 1;
     if (this.gain) source.connect(this.gain);
 
     const startAt = Math.max(ctx.currentTime + 0.03, this.nextTime);
