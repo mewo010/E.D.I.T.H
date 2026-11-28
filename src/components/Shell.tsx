@@ -42,7 +42,15 @@ const TITLES: Record<string, { title: string; subtitle: string }> = {
   '/settings': { title: 'System Settings', subtitle: 'Configuration, integrations and security' },
 };
 
-function NavItem({ item, onNavigate }: { item: (typeof NAV)[number]; onNavigate?: () => void }) {
+function NavItem({
+  item,
+  index,
+  onNavigate,
+}: {
+  item: (typeof NAV)[number];
+  index: number;
+  onNavigate?: () => void;
+}) {
   const { status } = useApp();
   const Icon = item.icon;
   const badge =
@@ -57,22 +65,25 @@ function NavItem({ item, onNavigate }: { item: (typeof NAV)[number]; onNavigate?
       end={item.end}
       onClick={onNavigate}
       className={({ isActive }) =>
-        `group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] transition ${
+        `group relative flex items-center gap-2.5 px-3 py-2.5 text-[11.5px] uppercase tracking-[0.16em] transition ${
           isActive
-            ? 'bg-cyan/[0.09] text-ink shadow-[inset_0_0_0_1px_rgba(0,200,255,0.16)]'
-            : 'text-muted hover:bg-white/[0.03] hover:text-ink'
+            ? 'bg-cyan/[0.08] text-ink shadow-[inset_0_0_0_1px_rgba(0,200,255,0.2)]'
+            : 'text-muted/85 hover:bg-white/[0.03] hover:text-ink'
         }`
       }
     >
       {({ isActive }) => (
         <>
           <span
-            className={`absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full transition-all ${
+            className={`absolute left-0 top-1/2 h-full w-[2px] -translate-y-1/2 transition-all ${
               isActive ? 'bg-cyan shadow-glow' : 'bg-transparent'
             }`}
           />
-          <Icon size={16} className={isActive ? 'text-cyan' : 'text-muted group-hover:text-cyan/80'} />
-          <span className="flex-1 font-medium tracking-wide">{item.label}</span>
+          <span className={`font-mono text-[9px] ${isActive ? 'text-cyan/90' : 'text-muted/40'}`}>
+            {String(index + 1).padStart(2, '0')}
+          </span>
+          <Icon size={15} className={isActive ? 'text-cyan' : 'text-muted group-hover:text-cyan/80'} />
+          <span className="flex-1 font-tech font-medium">{item.label}</span>
           {badge !== null && (
             <span className="rounded bg-cyan/10 px-1.5 py-0.5 font-mono text-[10px] text-cyan">{badge}</span>
           )}
@@ -85,17 +96,21 @@ function NavItem({ item, onNavigate }: { item: (typeof NAV)[number]; onNavigate?
 function Brand() {
   const { prefs } = useApp();
   return (
-    <div className="flex items-center gap-3 px-4 pb-4 pt-5">
-      <div className="relative flex h-9 w-9 items-center justify-center">
-        <div className="absolute inset-0 rounded-full bg-cyan/20 blur-md" />
-        <Cpu size={19} className="relative text-cyan" />
-        <span className="absolute inset-0 rounded-full border border-cyan/30" />
+    <div className="relative flex items-center gap-3 px-4 pb-5 pt-5">
+      {/* Reactor mark: rotating outer ring around a lit core. */}
+      <div className="relative flex h-10 w-10 shrink-0 items-center justify-center">
+        <span className="absolute inset-0 rounded-full border border-cyan/25" />
+        <span className="absolute inset-[3px] animate-spin-slow rounded-full border border-dashed border-cyan/40" />
+        <span className="absolute inset-0 rounded-full bg-cyan/20 blur-md" />
+        <Cpu size={17} className="relative text-cyan" />
       </div>
       <div className="min-w-0">
-        <p className="truncate font-tech text-[15px] font-bold tracking-[0.24em] text-ink glow-text">
+        <p className="truncate font-tech text-[16px] font-bold tracking-[0.3em] text-ink glow-text">
           {prefs?.general.assistantName ?? 'E.D.I.T.H.'}
         </p>
-        <p className="truncate font-tech text-[9px] uppercase tracking-[0.2em] text-muted/70">Even Dead, I'm The Hero</p>
+        <p className="truncate font-tech text-[8.5px] uppercase tracking-[0.28em] text-cyan/50">
+          Mark LVII · Interface
+        </p>
       </div>
     </div>
   );
@@ -164,10 +179,10 @@ function Clock() {
   }, []);
   return (
     <div className="hidden text-right sm:block">
-      <p className="font-mono text-[13px] leading-none text-ink/90">
+      <p className="font-mono text-[17px] leading-none tracking-[0.06em] text-ink glow-text">
         {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
       </p>
-      <p className="mt-1 font-tech text-[9px] uppercase tracking-[0.18em] text-muted/70">
+      <p className="mt-1 font-tech text-[8.5px] uppercase tracking-[0.24em] text-cyan/50">
         {now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}
       </p>
     </div>
@@ -176,6 +191,7 @@ function Clock() {
 
 export function Shell({ children }: { children: ReactNode }) {
   const { status, toasts, dismissToast, settings, prefs } = useApp();
+  const { micEnabled } = useVoiceActivation();
   const location = useLocation();
   const navigate = useNavigate();
   const [drawer, setDrawer] = useState(false);
@@ -194,9 +210,13 @@ export function Shell({ children }: { children: ReactNode }) {
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[236px] flex-col border-r border-cyan/10 bg-abyss/70 backdrop-blur-xl lg:flex">
         <Brand />
-        <nav className="flex-1 space-y-1 px-2.5" aria-label="Primary">
-          {NAV.map((item) => (
-            <NavItem key={item.to} item={item} />
+        <div className="mx-4 mb-3 flex items-center gap-2">
+          <span className="h-px flex-1 bg-gradient-to-r from-cyan/40 to-transparent" />
+          <span className="font-mono text-[8px] uppercase tracking-[0.3em] text-muted/40">sys</span>
+        </div>
+        <nav className="flex-1 space-y-0.5 px-2.5" aria-label="Primary">
+          {NAV.map((item, index) => (
+            <NavItem key={item.to} item={item} index={index} />
           ))}
         </nav>
         <div className="border-t border-cyan/10 p-3">
@@ -237,9 +257,9 @@ export function Shell({ children }: { children: ReactNode }) {
                 <X size={16} />
               </button>
             </div>
-            <nav className="flex-1 space-y-1 px-2.5" aria-label="Primary">
-              {NAV.map((item) => (
-                <NavItem key={item.to} item={item} onNavigate={() => setDrawer(false)} />
+            <nav className="flex-1 space-y-0.5 px-2.5" aria-label="Primary">
+              {NAV.map((item, index) => (
+                <NavItem key={item.to} item={item} index={index} onNavigate={() => setDrawer(false)} />
               ))}
             </nav>
             <div className="border-t border-cyan/10 p-3 text-[11px] text-muted">
@@ -252,7 +272,7 @@ export function Shell({ children }: { children: ReactNode }) {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col lg:pl-[236px]">
-        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-cyan/10 bg-void/75 px-4 py-2.5 backdrop-blur-xl sm:px-6">
+        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-cyan/15 bg-void/80 px-4 py-2.5 backdrop-blur-xl sm:px-6">
           <button
             type="button"
             className="btn-icon lg:hidden"
@@ -262,8 +282,15 @@ export function Shell({ children }: { children: ReactNode }) {
             <Menu size={18} />
           </button>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate font-tech text-[15px] font-semibold tracking-wide text-ink">{meta.title}</h1>
-            <p className="hidden truncate text-[11px] text-muted sm:block">{meta.subtitle}</p>
+            <div className="flex items-center gap-2">
+              <span className="hidden h-[3px] w-6 bg-cyan shadow-glow sm:block" />
+              <h1 className="truncate font-tech text-[15px] font-semibold uppercase tracking-[0.26em] text-ink">
+                {meta.title}
+              </h1>
+            </div>
+            <p className="mt-0.5 hidden truncate font-tech text-[9.5px] uppercase tracking-[0.2em] text-muted/70 sm:block">
+              {meta.subtitle}
+            </p>
           </div>
           <div className="flex items-center gap-3">
             <span className="hidden items-center gap-1.5 rounded-md border border-cyan/15 bg-cyan/[0.05] px-2 py-1 font-tech text-[10px] uppercase tracking-[0.16em] text-cyan xl:inline-flex">
@@ -296,6 +323,28 @@ export function Shell({ children }: { children: ReactNode }) {
         </header>
 
         <main className="min-w-0 flex-1">{children}</main>
+
+        {/* Foot rail, as on the reference HUD: the live subsystems, always visible. */}
+        <footer className="hidden items-center justify-between border-t border-cyan/15 bg-void/70 px-5 py-1.5 font-tech text-[9px] uppercase tracking-[0.24em] text-muted/55 md:flex">
+          <span className="flex items-center gap-5">
+            <span className="flex items-center gap-1.5">
+              <span className={`h-1.5 w-1.5 rounded-full ${aiReady ? 'bg-pos' : 'bg-warn'}`} />
+              engine · {aiReady ? 'linked' : 'offline'}
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className={`h-1.5 w-1.5 rounded-full ${micEnabled ? 'bg-cyan' : 'bg-muted/50'}`} />
+              mic · {micEnabled ? 'live' : 'muted'}
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-pos" />
+              datastore · sqlite
+            </span>
+          </span>
+          <span className="flex items-center gap-5">
+            <span className="text-muted/40">protocol · lvii</span>
+            <span className="text-cyan/45">v{settings?.environment.version ?? '1.0.0'}</span>
+          </span>
+        </footer>
       </div>
 
       {/* Toasts */}

@@ -53,7 +53,7 @@ function ClockPanel() {
             <Clock size={9} /> live
           </Chip>
         </div>
-        <p className="mt-1 font-mono text-[30px] leading-none tracking-tight text-ink glow-text">
+        <p className="mt-1 font-mono text-[32px] leading-none tracking-[0.04em] text-ink glow-text">
           {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
         </p>
         <p className="mt-1.5 text-[11.5px] text-muted">
@@ -62,6 +62,14 @@ function ClockPanel() {
         <p className="mt-0.5 font-mono text-[10px] text-muted/60">
           {Intl.DateTimeFormat().resolvedOptions().timeZone}
         </p>
+        <div className="mt-2.5 flex gap-[3px]" aria-hidden>
+          {Array.from({ length: 24 }).map((_, index) => (
+            <span
+              key={index}
+              className={`h-1.5 flex-1 ${index < now.getHours() ? 'bg-cyan/45' : 'bg-cyan/10'}`}
+            />
+          ))}
+        </div>
       </div>
     </Panel>
   );
@@ -199,7 +207,7 @@ export default function Dashboard() {
   const lastSuccess = status?.ai.lastSuccessAt;
 
   return (
-    <div className="grid gap-4 p-4 sm:p-5 xl:grid-cols-[270px_minmax(0,1fr)_300px] 2xl:grid-cols-[290px_minmax(0,1fr)_320px]">
+    <div className="grid gap-3 p-3 sm:p-4 xl:grid-cols-[270px_minmax(0,1fr)_300px] 2xl:grid-cols-[290px_minmax(0,1fr)_320px]">
       {/* ── LEFT ───────────────────────────────────────────── */}
       <div className="order-2 space-y-4 xl:order-1">
         <Panel
@@ -529,9 +537,9 @@ export default function Dashboard() {
         </Panel>
 
         <Panel
-          title="Upcoming Reminders"
+          title="Reminders"
           action={
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
               {notifyPermission === 'default' && (
                 <button type="button" onClick={() => void requestNotifications()} className="text-[10px] text-cyan/80 hover:text-cyan">
                   enable alerts
