@@ -116,16 +116,24 @@ export function pairingRow(id: string): PairingRow | null {
   );
 }
 
+/**
+ * The offer the desktop panel should show. A completed offer is included for a
+ * few minutes: the row leaves 'approved' the instant the phone redeems it, so
+ * without this the panel could never observe the completion and would sit on
+ * "waiting for the phone" until the offer expired.
+ */
 export function currentPairing(): PairingRow | null {
   expireStale();
+  const since = new Date(Date.now() - 5 * 60_000).toISOString();
   return (
     db
-      .prepare<[], PairingRow>(
+      .prepare<[string], PairingRow>(
         `SELECT * FROM mobile_pairings
          WHERE status IN ('pending','scanned','approved')
+            OR (status = 'consumed' AND consumed_at IS NOT NULL AND consumed_at >= ?)
          ORDER BY created_at DESC LIMIT 1`,
       )
-      .get() ?? null
+      .get(since) ?? null
   );
 }
 

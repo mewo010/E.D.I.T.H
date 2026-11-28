@@ -14,6 +14,7 @@ const {
   authenticateDevice,
   completePairing,
   createPairing,
+  currentPairing,
   denyPairing,
   listDevices,
   notify,
@@ -63,6 +64,26 @@ test('a pairing offer is single use and needs desktop approval', () => {
   assert.equal(revokeDevice(device!.id), true);
   assert.equal(authenticateDevice(completed.token), null);
   assert.ok(listDevices().some((entry) => entry.id === device!.id && entry.revokedAt));
+});
+
+test('the desktop can observe a completed pairing', () => {
+  // Regression: the panel polls currentPairing() for the outcome. A consumed
+  // offer used to be filtered out, so approval succeeded but the PC stayed on
+  // "waiting for the phone to finish" forever.
+  const offer = createPairing('http://192.168.1.50:3000', 'DESKTOP');
+  assert.equal(currentPairing()?.id, offer.id);
+  scanPairing({ ...PHONE, pairId: offer.id, secret: offer.secret }, '192.168.1.60');
+  assert.equal(currentPairing()?.status, 'scanned');
+  approvePairing(offer.id);
+  assert.equal(currentPairing()?.status, 'approved');
+
+  const completed = completePairing({ ...PHONE, pairId: offer.id, secret: offer.secret }, '192.168.1.60');
+  assert.equal(completed.ok, true);
+
+  const finished = currentPairing();
+  assert.equal(finished?.id, offer.id);
+  assert.equal(finished?.status, 'consumed');
+  assert.ok(finished?.consumed_at);
 });
 
 test('the manual 8-character code works and can be refused', () => {

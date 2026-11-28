@@ -105,6 +105,12 @@ function PairGate({ onPaired }: { onPaired: (session: StoredSession) => void }) 
   const [scanning, setScanning] = useState(false);
   const [scanSupported, setScanSupported] = useState(false);
   const [status, setStatus] = useState<string>('pending');
+  // Bumped once a prepared offer is in the ref. The polling effect waits for
+  // it, because `setStep('waiting')` renders before the network round-trip has
+  // stored the attempt — with only [step] as a dependency the effect ran once
+  // with an empty ref and never started, so the phone never redeemed the
+  // approved offer and both sides waited forever.
+  const [attempt, setAttempt] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const pending = useRef<{ base: string; handshake: Record<string, unknown>; id: string; secret: string } | null>(null);
@@ -139,6 +145,7 @@ function PairGate({ onPaired }: { onPaired: (session: StoredSession) => void }) 
       setHostName(prepared.hostName);
       setStatus(prepared.status);
       pending.current = { base: origin, handshake, id: prepared.id, secret: String(handshake.secret ?? '') };
+      setAttempt((value) => value + 1);
     } catch (error) {
       setStep('error');
       setMessage((error as Error).message);
@@ -270,7 +277,7 @@ function PairGate({ onPaired }: { onPaired: (session: StoredSession) => void }) 
       stopScan();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, onPaired]);
+  }, [step, attempt, onPaired]);
 
   return (
     <div className="flex min-h-screen flex-col justify-between bg-abyss px-5 pb-8 pt-14 text-ink">
@@ -916,7 +923,10 @@ function ChatTab({ session }: { session: StoredSession }) {
           setPartial('');
           if (event.message) setMessages((prev) => [...prev.filter((item) => item.id !== optimistic.id), optimistic, event.message as Message]);
           if (voiceReplies && prefs && accumulated.trim()) {
-            voice.speak(accumulated, { ...prefs, engine: prefs.engine === 'browser' ? 'browser' : 'local' });
+            // Respect the operator's engine. Forcing 'local' here downloaded
+            // the 92 MB model onto the phone even when 'auto' or a cloud voice
+            // was selected.
+            voice.speak(accumulated, prefs);
           }
         },
         onError: (event) => {
