@@ -8,7 +8,7 @@
  * sign-in on top (documented in README → Security).
  */
 import crypto from 'node:crypto';
-import type { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { db, LOCAL_USER_ID, nowIso } from './db.js';
 import { IS_PROD } from './config.js';
 import { authenticateDevice } from './mobile/auth.js';
@@ -208,6 +208,14 @@ export function requirePairedRemote(req: Request, res: Response, next: NextFunct
     code: 'device_pairing_required',
   });
 }
+
+/**
+ * The /api entry chain, in this order: identify the caller, then gate remote
+ * callers. The gate decides from `req.deviceId`, which only sessionMiddleware
+ * sets, so running it first rejected every paired phone with
+ * `device_pairing_required` the moment it left the pairing handshake.
+ */
+export const apiGate: RequestHandler[] = [sessionMiddleware, requirePairedRemote];
 
 // ── Rate limiting (in-memory token bucket; single-process local server) ──
 

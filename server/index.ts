@@ -12,7 +12,7 @@ import cookieParser from 'cookie-parser';
 import path from 'node:path';
 import fs from 'node:fs';
 import { IS_PROD, PORT, HOST, STATIC_DIR, APP_VERSION, IS_PACKAGED } from './config.js';
-import { requirePairedRemote, requireSession, rateLimit, sessionMiddleware } from './security.js';
+import { apiGate, requireSession, rateLimit } from './security.js';
 import { chatRouter } from './routes/chat.js';
 import { conversationsRouter } from './routes/conversations.js';
 import { memoriesRouter } from './routes/memories.js';
@@ -79,7 +79,7 @@ const desktopLimiter = rateLimit(240, 'desktop');
 
 // Off-machine callers must present a paired device token before they can read
 // or change anything; the pairing handshake itself is exempt.
-app.use('/api', apiLimiter, requirePairedRemote, sessionMiddleware);
+app.use('/api', apiLimiter, ...apiGate);
 app.use('/api', mobilePublicRouter);
 app.use('/api', requireSession);
 app.use('/api/chat', chatLimiter);

@@ -109,6 +109,62 @@ test('a second phone cannot hijack a scan in progress', () => {
   assert.equal(intruder.ok === false && intruder.code, 'pairing_in_progress');
 });
 
+test('a paired phone passes the /api gate from off this machine', async () => {
+  // Regression: the remote gate ran before sessionMiddleware, so req.deviceId
+  // was still unset when it decided. The phone paired, rendered the connected
+  // screen, then the first /api/mobile/status call came back 401
+  // device_pairing_required, the client dropped the token and the operator was
+  // bounced back to the code screen.
+  const { apiGate } = await import('../server/security.js');
+
+  const offer = createPairing('http://192.168.1.50:3000', 'DESKTOP');
+  scanPairing({ ...PHONE, pairId: offer.id, secret: offer.secret }, '192.168.1.60');
+  approvePairing(offer.id);
+  const paired = completePairing({ ...PHONE, pairId: offer.id, secret: offer.secret }, '192.168.1.60');
+  assert.equal(paired.ok, true);
+  const token = paired.ok ? paired.token : '';
+
+  type Next = () => void;
+  type Middleware = (req: unknown, res: unknown, next: Next) => void;
+
+  const run = (authorization?: string) => {
+    const state = {
+      req: {
+        headers: authorization ? { authorization } : {},
+        socket: { remoteAddress: '192.168.1.60' },
+      } as { deviceId?: string; headers: Record<string, string>; socket: { remoteAddress: string } },
+      statusCode: 0,
+    };
+    const res = {
+      status(code: number) {
+        state.statusCode = code;
+        return res;
+      },
+      json() {
+        return res;
+      },
+      cookie() {
+        return res;
+      },
+    };
+    for (const middleware of apiGate) {
+      let advanced = false;
+      (middleware as unknown as Middleware)(state.req, res, () => {
+        advanced = true;
+      });
+      if (!advanced) return state;
+    }
+    return state;
+  };
+
+  const allowed = run(`Bearer ${token}`);
+  assert.equal(allowed.statusCode, 0, 'a valid device token must reach the route');
+  assert.ok(allowed.req.deviceId, 'sessionMiddleware must attach the device to the request');
+
+  const refused = run();
+  assert.equal(refused.statusCode, 401);
+});
+
 test('notifications and the audit trail record security events', () => {
   notify('pairing', 'Test signal', 'body');
   const feed = notifications(10);
